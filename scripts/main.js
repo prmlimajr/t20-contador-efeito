@@ -1,6 +1,7 @@
 const MODULE_ID = "t20-contador-efeito";
 const FLAG = "duration";
 const SUSTAIN_LIMIT_FLAG = "sustainLimit";
+const CAST_FLAG = "castId";
 const SOCKET = `module.${MODULE_ID}`;
 
 /**
@@ -551,6 +552,51 @@ function sustainedName(effect) {
   return effect.name.match(/\(([^)]*)\)\s*$/)?.[1] ?? effect.name;
 }
 
+/**
+ * Uma magia pode ter vários efeitos sustentados (ex.: Orientação: bônus para aliados e
+ * penalidade para inimigos). O sistema cria uma condição "Sustentando" para cada efeito,
+ * mas todas pertencem ao mesmo lançamento. O lançamento é identificado pela mensagem da
+ * magia no chat, que guarda a origem de todos os seus efeitos.
+ */
+function findCastMessage(effectId) {
+  const suffix = `.ActiveEffect.${effectId}`;
+  const messages = game.messages.contents;
+  for (let i = messages.length - 1, seen = 0; i >= 0 && seen < 300; i--, seen++) {
+    const list = messages[i].flags?.tormenta20?.effects;
+    if (!Array.isArray(list)) continue;
+    const found = list.flat(Infinity).some((e) => typeof e?.origin === "string" && e.origin.endsWith(suffix));
+    if (found) return messages[i];
+  }
+  return null;
+}
+
+/** Chave do lançamento a que a condição "Sustentando" pertence. */
+function castKey(effect) {
+  return effect.getFlag(MODULE_ID, CAST_FLAG) ?? findCastMessage(effect.id)?.id ?? effect.id;
+}
+
+/**
+ * Agrupa condições "Sustentando" por lançamento (cada grupo = uma magia sustentada).
+ * @returns {{key:string, effects:ActiveEffect[], name:string, img:string, createdTime:number}[]}
+ */
+function groupSustained(effects) {
+  const groups = new Map();
+  for (const effect of effects) {
+    const key = castKey(effect);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(effect);
+  }
+  return [...groups.entries()]
+    .map(([key, list]) => ({
+      key,
+      effects: list,
+      name: [...new Set(list.map(sustainedName))].join(" / "),
+      img: list[0].img,
+      createdTime: Math.min(...list.map((e) => e._stats?.createdTime ?? 0))
+    }))
+    .sort((a, b) => a.createdTime - b.createdTime);
+}
+
 /** Quantas magias sustentadas o ator pode manter ao mesmo tempo (padrão 1). */
 function sustainLimit(actor) {
   const value = Math.floor(Number(actor?.getFlag(MODULE_ID, SUSTAIN_LIMIT_FLAG)));
@@ -567,7 +613,7 @@ function availablePM(actor) {
 function normalize(text) {
   return String(text ?? "")
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .trim();
 }
@@ -607,12 +653,16 @@ Hooks.on("createActiveEffect", (effect) => {
 });
 
 async function onSustainCreated(actor, newest) {
-  const all = actor.effects
-    .filter(isSustainEffect)
-    .sort((a, b) => (a._stats?.createdTime ?? 0) - (b._stats?.createdTime ?? 0));
-  const excess = all.length - sustainLimit(actor);
+  if (!actor.effects.has(newest.id)) return;
+
+  // Grava o lançamento na condição para agrupar os efeitos da mesma magia.
+  const key = castKey(newest);
+  if (newest.getFlag(MODULE_ID, CAST_FLAG) !== key) await newest.setFlag(MODULE_ID, CAST_FLAG, key);
+
+  const groups = groupSustained(actor.effects.filter(isSustainEffect));
+  const excess = groups.length - sustainLimit(actor);
   if (excess > 0) {
-    const ended = all.filter((e) => e.id !== newest.id).slice(0, excess);
+    const ended = groups.filter((g) => g.key !== key).slice(0, excess).flatMap((g) => g.effects);
     await endSustained(actor, ended, game.i18n.format("T20CE.Sustain.Reason.Replaced", { name: sustainedName(newest) }));
   }
 
@@ -676,8 +726,9 @@ async function runSustainPrompt(actor) {
       if (!effects.length) return;
       const chosen = await promptSustain(actor, effects);
       effects = actor.effects.filter(isSustainEffect); // pode ter mudado com a janela aberta
-      keep = effects.filter((e) => chosen.has(e.id));
-      cost = keep.length * SUSTAIN_COST;
+      const keptGroups = groupSustained(effects).filter((g) => chosen.has(g.key));
+      keep = keptGroups.flatMap((g) => g.effects);
+      cost = keptGroups.length * SUSTAIN_COST; // 1 PM por magia, não por efeito
       const pm = availablePM(actor);
       if (pm === null || cost <= pm) break;
       ui.notifications.warn(game.i18n.format("T20CE.Sustain.NotEnoughPM", { cost, pm }));
@@ -703,19 +754,19 @@ async function endSustained(actor, effects, reason) {
   await sustainChatMessage(actor, { kept: [], ended: effects, cost: 0, reason });
 }
 
-/** @returns {Promise<Set<string>>} ids das condições "Sustentando" mantidas (vazio = recusou). */
+/** @returns {Promise<Set<string>>} lançamentos mantidos (vazio = recusou). */
 async function promptSustain(actor, effects) {
   const name = actor.token?.name ?? actor.name;
   const pm = availablePM(actor);
   const limit = sustainLimit(actor);
-  const rows = effects
+  const rows = groupSustained(effects)
     .map(
-      (e) => `
+      (g) => `
       <li>
         <label>
-          <input type="checkbox" name="keep" value="${e.id}" checked>
-          <img src="${escapeHTML(e.img)}" alt="">
-          <span class="t20ce-sustain-name">${escapeHTML(sustainedName(e))}</span>
+          <input type="checkbox" name="keep" value="${escapeHTML(g.key)}" checked>
+          <img src="${escapeHTML(g.img)}" alt="">
+          <span class="t20ce-sustain-name">${escapeHTML(g.name)}</span>
           <span class="t20ce-sustain-cost">${SUSTAIN_COST} PM</span>
         </label>
       </li>`
@@ -757,15 +808,15 @@ async function promptSustain(actor, effects) {
 }
 
 async function sustainChatMessage(actor, { kept, ended, cost, reason }) {
-  const line = (e, cls, icon) =>
-    `<li class="${cls}"><i class="fa-solid ${icon}"></i> <img src="${escapeHTML(e.img)}" alt=""> ${escapeHTML(sustainedName(e))}</li>`;
+  const line = (g, cls, icon) =>
+    `<li class="${cls}"><i class="fa-solid ${icon}"></i> <img src="${escapeHTML(g.img)}" alt=""> ${escapeHTML(g.name)}</li>`;
   const content = `
     <div class="t20ce-chat t20ce-sustain-chat">
       <h3><i class="fa-solid fa-hand-sparkles"></i> ${game.i18n.localize("T20CE.Sustain.Title")}</h3>
       ${reason ? `<p class="t20ce-sustain-reason">${escapeHTML(reason)}</p>` : ""}
       <ul>
-        ${kept.map((e) => line(e, "kept", "fa-check")).join("")}
-        ${ended.map((e) => line(e, "ended", "fa-xmark")).join("")}
+        ${groupSustained(kept).map((g) => line(g, "kept", "fa-check")).join("")}
+        ${groupSustained(ended).map((g) => line(g, "ended", "fa-xmark")).join("")}
       </ul>
       ${cost > 0 ? `<p>${game.i18n.format("T20CE.Sustain.Spent", { cost })}</p>` : ""}
     </div>`;

@@ -32,6 +32,7 @@ Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador re
 - **Uma por vez**: só é possível manter uma magia sustentada. Ao lançar outra, a anterior é encerrada automaticamente. Se o personagem tiver um poder que permita sustentar mais, o mestre aumenta o limite pelo botão de mãos com brilho no cabeçalho da ficha do ator (ou da condição *Sustentando*).
 - **Impedido de sustentar**: se no início do turno o conjurador estiver **inconsciente, morto, atordoado, pasmo ou petrificado**, ou **sem PM**, a magia cai sem perguntar.
 - **Devoção**: devotos de divindades que proíbem sustentar (padrão: Megalokk, configurável) recebem um aviso ao lançar, e a magia cai no início do turno seguinte. A divindade é lida do campo *Divindade* da ficha.
+- **Magias com vários efeitos** (ex.: Orientação, com bônus para aliados e penalidade para inimigos) contam como **uma** magia: todos os efeitos do mesmo lançamento ficam ativos, custam 1 PM juntos e são mantidos ou encerrados juntos.
 - O resultado vai para o chat. Esta função substitui a mensagem "Sustentar Efeitos" do sistema.
 - Parar de sustentar fora da janela: basta remover a condição *Sustentando* do conjurador.
 
