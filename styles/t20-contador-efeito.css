@@ -120,3 +120,7 @@
 .t20ce-sustain-chat li.ended i {
   color: #b71c1c;
 }
+.t20ce-sustain-chat .t20ce-sustain-reason {
+  font-style: italic;
+  margin: 0 0 0.25rem;
+}

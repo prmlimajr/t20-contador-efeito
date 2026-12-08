@@ -1,6 +1,6 @@
 const MODULE_ID = "t20-contador-efeito";
 const FLAG = "duration";
-const SUSTAIN_COST_FLAG = "sustainCost";
+const SUSTAIN_LIMIT_FLAG = "sustainLimit";
 const SOCKET = `module.${MODULE_ID}`;
 
 /**
@@ -101,13 +101,13 @@ Hooks.once("init", () => {
     default: true
   });
 
-  game.settings.register(MODULE_ID, "sustainCost", {
-    name: "T20CE.Settings.SustainCost.Name",
-    hint: "T20CE.Settings.SustainCost.Hint",
+  game.settings.register(MODULE_ID, "sustainForbiddenDeities", {
+    name: "T20CE.Settings.ForbiddenDeities.Name",
+    hint: "T20CE.Settings.ForbiddenDeities.Hint",
     scope: "world",
     config: true,
-    type: Number,
-    default: 1
+    type: String,
+    default: "Megalokk"
   });
 });
 
@@ -118,7 +118,7 @@ Hooks.once("ready", () => {
       configure: configureEffect,
       getDuration,
       requestSustain: (actor) => requestSustain(actor),
-      setSustainCost: (effect) => configureSustainCost(effect)
+      setSustainLimit: (actor) => configureSustainLimit(actor)
     };
   }
   game.socket.on(SOCKET, onSocketMessage);
@@ -502,7 +502,7 @@ Hooks.on("renderActiveEffectConfig", (app) => {
     button.className = "header-control icon fa-solid fa-hourglass-half t20ce-header";
     button.addEventListener("click", (event) => {
       event.preventDefault();
-      if (isSustainEffect(effect)) configureSustainCost(effect);
+      if (isSustainEffect(effect)) configureSustainLimit(effect.parent);
       else promptQueue(() => configureEffect(effect));
     });
     const close = header.querySelector('[data-action="close"]');
@@ -511,13 +511,14 @@ Hooks.on("renderActiveEffectConfig", (app) => {
 
   const data = getDuration(effect);
   const label = isSustainEffect(effect)
-    ? game.i18n.format("T20CE.Header.SustainCost", { cost: sustainCost(effect) })
+    ? game.i18n.format("T20CE.Header.SustainLimit", { limit: sustainLimit(effect.parent) })
     : data
     ? game.i18n.format("T20CE.Header.Tracked", { remaining: data.remaining, unit: unitLabel(data.unit, data.remaining) })
     : game.i18n.localize("T20CE.Header.Configure");
   button.dataset.tooltip = escapeHTML(label);
   button.setAttribute("aria-label", label);
 });
+
 
 /* -------------------------------------------- */
 /*  Magias sustentadas                          */
@@ -526,25 +527,34 @@ Hooks.on("renderActiveEffectConfig", (app) => {
 /**
  * O sistema Tormenta20 cria a condição "Sustentando" no conjurador quando uma magia
  * sustentada é lançada, e remove os efeitos da magia (com origem nela) quando ela é removida.
- * Aqui, no início de cada turno do conjurador, ele precisa confirmar se continua sustentando:
- * - confirma: o custo em PM é cobrado;
- * - recusa: a condição "Sustentando" é removida e o sistema encerra os efeitos da magia.
+ *
+ * Regras aplicadas aqui:
+ * - Sustentar custa sempre 1 PM por magia, no início de cada turno do conjurador.
+ * - Só uma magia sustentada por vez (o mestre pode aumentar o limite de um ator com poderes
+ *   que permitam mais). Lançar outra além do limite encerra a mais antiga.
+ * - No início do turno o conjurador confirma; se recusar, a magia é encerrada.
+ * - Se no início do turno ele estiver inconsciente/impedido de agir, sem PM ou for devoto
+ *   de uma divindade que proíbe sustentar, a magia cai sem perguntar.
  */
+
+const SUSTAIN_COST = 1;
+
+/** Condições que impedem gastar a ação livre de sustentar. */
+const SUSTAIN_BLOCKING_STATUSES = ["inconsciente", "morto", "atordoado", "pasmo", "petrificado"];
 
 function isSustainEffect(effect) {
   return Boolean(effect?.statuses?.has("sustentando"));
 }
 
-function sustainCost(effect) {
-  const own = Number(effect.getFlag(MODULE_ID, SUSTAIN_COST_FLAG));
-  if (Number.isFinite(own) && own >= 0) return own;
-  const fallback = Number(game.settings.get(MODULE_ID, "sustainCost"));
-  return Number.isFinite(fallback) && fallback >= 0 ? fallback : 1;
-}
-
 /** Nome da magia: "Sustentando (Bola de Fogo)" -> "Bola de Fogo". */
 function sustainedName(effect) {
   return effect.name.match(/\(([^)]*)\)\s*$/)?.[1] ?? effect.name;
+}
+
+/** Quantas magias sustentadas o ator pode manter ao mesmo tempo (padrão 1). */
+function sustainLimit(actor) {
+  const value = Math.floor(Number(actor?.getFlag(MODULE_ID, SUSTAIN_LIMIT_FLAG)));
+  return Number.isFinite(value) && value >= 1 ? value : 1;
 }
 
 /** PM disponíveis (normais + temporários), ou null se o ator não usa PM. */
@@ -554,7 +564,68 @@ function availablePM(actor) {
   return Number(pm.value) + (parseInt(pm.temp) || 0);
 }
 
-// O mestre ativo detecta o início do turno do conjurador e decide quem responde.
+function normalize(text) {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/** Divindade do ator que proíbe sustentar magias, se houver. */
+function forbiddingDeity(actor) {
+  const deity = normalize(actor.system?.detalhes?.divindade);
+  if (!deity) return null;
+  const forbidden = String(game.settings.get(MODULE_ID, "sustainForbiddenDeities") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return forbidden.find((name) => deity.includes(normalize(name))) ?? null;
+}
+
+/** Motivo pelo qual o ator não consegue sustentar agora, ou null. */
+function sustainBlockReason(actor) {
+  const status = SUSTAIN_BLOCKING_STATUSES.find((id) => actor.statuses?.has(id));
+  if (status) {
+    const label = CONFIG.statusEffects.find((s) => s.id === status)?.name ?? status;
+    return game.i18n.format("T20CE.Sustain.Reason.Status", { status: game.i18n.localize(label) });
+  }
+  const deity = forbiddingDeity(actor);
+  if (deity) return game.i18n.format("T20CE.Sustain.Reason.Deity", { deity });
+  const pm = availablePM(actor);
+  if (pm !== null && pm < SUSTAIN_COST) return game.i18n.localize("T20CE.Sustain.Reason.NoPM");
+  return null;
+}
+
+// Limite de magias sustentadas: ao lançar uma nova além do limite, a mais antiga é encerrada.
+Hooks.on("createActiveEffect", (effect) => {
+  if (!isResponsibleGM() || !isSustainEffect(effect)) return;
+  if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  const actor = effect.parent;
+  if (actor?.documentName !== "Actor") return;
+  tickQueue(() => onSustainCreated(actor, effect));
+});
+
+async function onSustainCreated(actor, newest) {
+  const all = actor.effects
+    .filter(isSustainEffect)
+    .sort((a, b) => (a._stats?.createdTime ?? 0) - (b._stats?.createdTime ?? 0));
+  const excess = all.length - sustainLimit(actor);
+  if (excess > 0) {
+    const ended = all.filter((e) => e.id !== newest.id).slice(0, excess);
+    await endSustained(actor, ended, game.i18n.format("T20CE.Sustain.Reason.Replaced", { name: sustainedName(newest) }));
+  }
+
+  // Devotos que não podem sustentar: avisa já; a magia cai no início do próximo turno.
+  const deity = forbiddingDeity(actor);
+  if (deity) {
+    ui.notifications.warn(
+      game.i18n.format("T20CE.Sustain.DeityWarning", { name: actor.token?.name ?? actor.name, deity, spell: sustainedName(newest) })
+    );
+  }
+}
+
+// O mestre ativo detecta o início do turno do conjurador.
 function onSustainTurn(combat, current) {
   if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
   if (!current || current.round < 1) return;
@@ -571,8 +642,15 @@ function sustainResponder(actor) {
   return owners.find((u) => baseId && u.character?.id === baseId) ?? owners[0] ?? game.users.activeGM ?? game.user;
 }
 
-function requestSustain(actor) {
+async function requestSustain(actor) {
   if (!actor) return;
+  const effects = actor.effects.filter(isSustainEffect);
+  if (!effects.length) return;
+
+  // Sem condições de sustentar: a magia cai sem perguntar.
+  const reason = sustainBlockReason(actor);
+  if (reason) return endSustained(actor, effects, reason);
+
   const user = sustainResponder(actor);
   if (user.isSelf) return runSustainPrompt(actor);
   game.socket.emit(SOCKET, { action: "sustain", userId: user.id, actorUuid: actor.uuid });
@@ -599,28 +677,37 @@ async function runSustainPrompt(actor) {
       const chosen = await promptSustain(actor, effects);
       effects = actor.effects.filter(isSustainEffect); // pode ter mudado com a janela aberta
       keep = effects.filter((e) => chosen.has(e.id));
-      cost = keep.reduce((sum, e) => sum + sustainCost(e), 0);
+      cost = keep.length * SUSTAIN_COST;
       const pm = availablePM(actor);
       if (pm === null || cost <= pm) break;
       ui.notifications.warn(game.i18n.format("T20CE.Sustain.NotEnoughPM", { cost, pm }));
     }
 
     const ended = effects.filter((e) => !keep.includes(e));
-    if (ended.length) {
-      const ids = ended.map((e) => e.id).filter((id) => actor.effects.has(id));
-      await actor.deleteEmbeddedDocuments("ActiveEffect", ids, { [MODULE_ID]: { sustainEnd: true } });
-    }
+    if (ended.length) await deleteSustained(actor, ended);
     if (cost > 0 && availablePM(actor) !== null) await actor.spendMana(cost, 0, false);
-    await sustainChatMessage(actor, keep, ended, cost);
+    await sustainChatMessage(actor, { kept: keep, ended, cost });
   } finally {
     pendingSustain.delete(actor.uuid);
   }
+}
+
+async function deleteSustained(actor, effects) {
+  const ids = effects.map((e) => e.id).filter((id) => actor.effects.has(id));
+  if (ids.length) await actor.deleteEmbeddedDocuments("ActiveEffect", ids, { [MODULE_ID]: { sustainEnd: true } });
+}
+
+async function endSustained(actor, effects, reason) {
+  if (!effects.length) return;
+  await deleteSustained(actor, effects);
+  await sustainChatMessage(actor, { kept: [], ended: effects, cost: 0, reason });
 }
 
 /** @returns {Promise<Set<string>>} ids das condições "Sustentando" mantidas (vazio = recusou). */
 async function promptSustain(actor, effects) {
   const name = actor.token?.name ?? actor.name;
   const pm = availablePM(actor);
+  const limit = sustainLimit(actor);
   const rows = effects
     .map(
       (e) => `
@@ -629,7 +716,7 @@ async function promptSustain(actor, effects) {
           <input type="checkbox" name="keep" value="${e.id}" checked>
           <img src="${escapeHTML(e.img)}" alt="">
           <span class="t20ce-sustain-name">${escapeHTML(sustainedName(e))}</span>
-          <span class="t20ce-sustain-cost">${sustainCost(e)} PM</span>
+          <span class="t20ce-sustain-cost">${SUSTAIN_COST} PM</span>
         </label>
       </li>`
     )
@@ -640,7 +727,7 @@ async function promptSustain(actor, effects) {
       <p>${game.i18n.format("T20CE.Sustain.Question", { name: escapeHTML(name) })}</p>
       ${pm === null ? "" : `<p class="t20ce-sustain-pm">${game.i18n.format("T20CE.Sustain.Available", { pm })}</p>`}
       <ul class="t20ce-sustain-list">${rows}</ul>
-      <p class="hint">${game.i18n.localize("T20CE.Sustain.Hint")}</p>
+      <p class="hint">${game.i18n.format("T20CE.Sustain.Hint", { cost: SUSTAIN_COST, limit })}</p>
     </div>`;
 
   const result = await foundry.applications.api.DialogV2.wait({
@@ -669,12 +756,13 @@ async function promptSustain(actor, effects) {
   return new Set(Array.isArray(result) ? result : []); // fechar a janela = recusar
 }
 
-async function sustainChatMessage(actor, kept, ended, cost) {
+async function sustainChatMessage(actor, { kept, ended, cost, reason }) {
   const line = (e, cls, icon) =>
     `<li class="${cls}"><i class="fa-solid ${icon}"></i> <img src="${escapeHTML(e.img)}" alt=""> ${escapeHTML(sustainedName(e))}</li>`;
   const content = `
     <div class="t20ce-chat t20ce-sustain-chat">
       <h3><i class="fa-solid fa-hand-sparkles"></i> ${game.i18n.localize("T20CE.Sustain.Title")}</h3>
+      ${reason ? `<p class="t20ce-sustain-reason">${escapeHTML(reason)}</p>` : ""}
       <ul>
         ${kept.map((e) => line(e, "kept", "fa-check")).join("")}
         ${ended.map((e) => line(e, "ended", "fa-xmark")).join("")}
@@ -684,21 +772,22 @@ async function sustainChatMessage(actor, kept, ended, cost) {
   await ChatMessage.create({ content, speaker: ChatMessage.getSpeaker({ actor }) });
 }
 
-/** Mestre define um custo de sustentação próprio para uma condição "Sustentando". */
-async function configureSustainCost(effect) {
-  if (!game.user.isGM || !isSustainEffect(effect)) return;
+/** Mestre define quantas magias sustentadas um ator pode manter ao mesmo tempo. */
+async function configureSustainLimit(actor) {
+  if (!game.user.isGM || actor?.documentName !== "Actor") return;
   const content = `
     <div class="t20ce-dialog">
       <div class="form-group">
-        <label>${game.i18n.format("T20CE.Sustain.CostLabel", { name: escapeHTML(sustainedName(effect)) })}</label>
+        <label>${game.i18n.format("T20CE.Sustain.LimitLabel", { name: escapeHTML(actor.token?.name ?? actor.name) })}</label>
         <div class="form-fields">
-          <input type="number" name="cost" value="${sustainCost(effect)}" min="0" step="1" autofocus>
+          <input type="number" name="limit" value="${sustainLimit(actor)}" min="1" step="1" autofocus>
         </div>
       </div>
+      <p class="hint">${game.i18n.localize("T20CE.Sustain.LimitHint")}</p>
     </div>`;
-  const cost = await foundry.applications.api.DialogV2.wait({
-    window: { title: "T20CE.Sustain.CostTitle", icon: "fa-solid fa-hand-sparkles" },
-    position: { width: 360 },
+  const limit = await foundry.applications.api.DialogV2.wait({
+    window: { title: "T20CE.Sustain.LimitTitle", icon: "fa-solid fa-hand-sparkles" },
+    position: { width: 380 },
     content,
     rejectClose: false,
     buttons: [
@@ -707,13 +796,58 @@ async function configureSustainCost(effect) {
         label: "T20CE.Dialog.Apply",
         icon: "fa-solid fa-check",
         default: true,
-        callback: (event, button) => Math.floor(Number(button.form.elements.cost.value))
+        callback: (event, button) => Math.floor(Number(button.form.elements.limit.value))
       }
     ]
   });
-  if (!Number.isFinite(cost) || cost < 0) return;
-  await effect.setFlag(MODULE_ID, SUSTAIN_COST_FLAG, cost);
+  if (!Number.isFinite(limit) || limit < 1) return;
+  if (limit === 1) await actor.unsetFlag(MODULE_ID, SUSTAIN_LIMIT_FLAG);
+  else await actor.setFlag(MODULE_ID, SUSTAIN_LIMIT_FLAG, limit);
 }
+
+// Botão no cabeçalho da ficha do ator (apenas mestre) para ajustar o limite.
+function limitTooltip(actor) {
+  return game.i18n.format("T20CE.Header.SustainLimit", { limit: sustainLimit(actor) });
+}
+
+Hooks.on("renderActorSheetV2", (app) => {
+  if (!game.user.isGM || !game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  const actor = app.document;
+  const header = app.window?.header;
+  if (!actor || !header) return;
+  let button = header.querySelector(".t20ce-limit");
+  if (!button) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "header-control icon fa-solid fa-hand-sparkles t20ce-limit";
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      configureSustainLimit(actor);
+    });
+    header.insertBefore(button, header.querySelector('[data-action="close"]') ?? null);
+  }
+  const label = limitTooltip(actor);
+  button.dataset.tooltip = escapeHTML(label);
+  button.setAttribute("aria-label", label);
+});
+
+// Fichas antigas (Application V1).
+Hooks.on("renderActorSheet", (app, html) => {
+  if (!game.user.isGM || !game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  const element = (html instanceof HTMLElement ? html : html?.[0])?.closest(".app");
+  const header = element?.querySelector(".window-header");
+  if (!header || header.querySelector(".t20ce-limit")) return;
+  const actor = app.actor ?? app.document;
+  const link = document.createElement("a");
+  link.className = "header-button t20ce-limit";
+  link.innerHTML = '<i class="fa-solid fa-hand-sparkles"></i>';
+  link.dataset.tooltip = escapeHTML(limitTooltip(actor));
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    configureSustainLimit(actor);
+  });
+  header.insertBefore(link, header.querySelector(".close") ?? null);
+});
 
 // Substitui a mensagem "Sustentar Efeitos" do sistema para não perguntar duas vezes.
 Hooks.on("preCreateChatMessage", (message) => {
