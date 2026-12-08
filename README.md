@@ -23,6 +23,18 @@ Módulo para Foundry VTT (v13/v14) e o sistema **Tormenta20** que controla a dur
 - Voltar o turno no combate **não** devolve a duração já descontada.
 - Fora de combate a contagem não anda.
 
+## Magias sustentadas
+
+Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador recebe a condição **Sustentando** (ligada aos efeitos da magia nos alvos). A partir daí:
+
+1. No **início de cada turno do conjurador**, aparece uma janela listando as magias que ele está sustentando, com o custo de cada uma e os PM disponíveis.
+2. A janela aparece para o **jogador dono do personagem** (se estiver conectado); para NPCs ou personagens sem jogador conectado, aparece para o mestre.
+3. **Confirmar**: o custo é cobrado dos PM (primeiro dos PM temporários). Se não houver PM suficientes, é preciso desmarcar alguma magia.
+4. **Recusar** ("Encerrar todas", desmarcar a magia ou fechar a janela): a condição Sustentando é removida e o sistema encerra os efeitos da magia em todos os alvos.
+5. O resultado vai para o chat.
+
+O custo padrão é 1 PM por magia por rodada (configurável). O mestre pode definir um custo diferente para uma magia pelo botão de ampulheta na ficha da condição *Sustentando*. Esta função substitui a mensagem "Sustentar Efeitos" do sistema.
+
 ## Configurações
 
 - Perguntar a duração ao adicionar efeitos
@@ -31,10 +43,14 @@ Módulo para Foundry VTT (v13/v14) e o sistema **Tormenta20** que controla a dur
 - Quando contar um turno (fim / início do turno do ator)
 - Mensagem quando um efeito acaba (mestre / todos / ninguém)
 - Mostrar durações no Combat Tracker (mestre / todos / ninguém)
+- Confirmar magias sustentadas a cada rodada
+- Custo padrão de sustentação (PM)
 
 ## API
 
 ```js
 game.modules.get("t20-contador-efeito").api.configure(effect); // abre a janela de duração
 game.modules.get("t20-contador-efeito").api.getDuration(effect); // { remaining, total, unit, ... }
+game.modules.get("t20-contador-efeito").api.requestSustain(actor); // pede a confirmação de sustentação agora
+game.modules.get("t20-contador-efeito").api.setSustainCost(effect); // define o custo de uma condição Sustentando
 ```

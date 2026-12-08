@@ -81,3 +81,42 @@
   height: 20px;
   border: none;
 }
+
+/* Sustentação */
+.t20ce-sustain .t20ce-sustain-pm {
+  font-weight: bold;
+}
+.t20ce-sustain-list {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+.t20ce-sustain-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.t20ce-sustain-list img {
+  width: 24px;
+  height: 24px;
+  border: none;
+}
+.t20ce-sustain-list .t20ce-sustain-name {
+  flex: 1;
+}
+.t20ce-sustain-list .t20ce-sustain-cost {
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.t20ce-sustain-chat li.ended {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+.t20ce-sustain-chat li.kept i {
+  color: #2e7d32;
+}
+.t20ce-sustain-chat li.ended i {
+  color: #b71c1c;
+}

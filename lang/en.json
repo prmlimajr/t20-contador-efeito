@@ -32,5 +32,20 @@
   "T20CE.Settings.Tracker.Hint": "Shows effects with a duration and how much is left next to each combatant. The GM can click to change it.",
   "T20CE.Settings.Visibility.GM": "GM only",
   "T20CE.Settings.Visibility.All": "Everyone",
-  "T20CE.Settings.Visibility.None": "No one"
+  "T20CE.Settings.Visibility.None": "No one",
+  "T20CE.Header.SustainCost": "Sustain cost: {cost} MP — click to change",
+  "T20CE.Sustain.Title": "Sustain spells",
+  "T20CE.Sustain.Question": "Start of <strong>{name}</strong>'s turn. Which spells will stay sustained?",
+  "T20CE.Sustain.Available": "Available MP: {pm}",
+  "T20CE.Sustain.Hint": "Uncheck the spells that will no longer be sustained. Spells not sustained end immediately. Closing this window also ends all of them.",
+  "T20CE.Sustain.Confirm": "Sustain checked",
+  "T20CE.Sustain.EndAll": "End all",
+  "T20CE.Sustain.NotEnoughPM": "Not enough MP: sustaining costs {cost} MP and only {pm} are available. Uncheck a spell.",
+  "T20CE.Sustain.Spent": "Sustain cost: {cost} MP",
+  "T20CE.Sustain.CostTitle": "Sustain cost",
+  "T20CE.Sustain.CostLabel": "MP per round to sustain {name}",
+  "T20CE.Settings.SustainEnabled.Name": "Confirm sustained spells every round",
+  "T20CE.Settings.SustainEnabled.Hint": "At the start of each of the caster's turns, asks whether they keep sustaining their spells. Confirming charges the MP cost; refusing ends the spell. Replaces the system's \"Sustain Effects\" message.",
+  "T20CE.Settings.SustainCost.Name": "Default sustain cost (MP)",
+  "T20CE.Settings.SustainCost.Hint": "MP charged per sustained spell each round. The GM can set a different cost for one spell with the hourglass button on its Sustaining condition."
 }

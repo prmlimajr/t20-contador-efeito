@@ -1,5 +1,7 @@
 const MODULE_ID = "t20-contador-efeito";
 const FLAG = "duration";
+const SUSTAIN_COST_FLAG = "sustainCost";
+const SOCKET = `module.${MODULE_ID}`;
 
 /**
  * Dados guardados em flags["t20-contador-efeito"].duration:
@@ -89,11 +91,37 @@ Hooks.once("init", () => {
     default: "gm",
     onChange: () => ui.combat?.render()
   });
+
+  game.settings.register(MODULE_ID, "sustainEnabled", {
+    name: "T20CE.Settings.SustainEnabled.Name",
+    hint: "T20CE.Settings.SustainEnabled.Hint",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: true
+  });
+
+  game.settings.register(MODULE_ID, "sustainCost", {
+    name: "T20CE.Settings.SustainCost.Name",
+    hint: "T20CE.Settings.SustainCost.Hint",
+    scope: "world",
+    config: true,
+    type: Number,
+    default: 1
+  });
 });
 
 Hooks.once("ready", () => {
   const module = game.modules.get(MODULE_ID);
-  if (module) module.api = { configure: configureEffect, getDuration };
+  if (module) {
+    module.api = {
+      configure: configureEffect,
+      getDuration,
+      requestSustain: (actor) => requestSustain(actor),
+      setSustainCost: (effect) => configureSustainCost(effect)
+    };
+  }
+  game.socket.on(SOCKET, onSocketMessage);
 });
 
 /* -------------------------------------------- */
@@ -175,6 +203,9 @@ function shouldPrompt(effect, options) {
 
   // Efeitos "ao usar" do T20 não são efeitos aplicados no ator.
   if (effect.system?.onuse) return false;
+
+  // Magias sustentadas acabam quando o conjurador deixa de sustentar, não por contagem.
+  if (isSustainEffect(effect) || effect.duration?.expiry === "sustainEnd") return false;
 
   // Efeitos filhos de condições (ex.: Atordoado -> Desprevenido) são removidos junto com o pai.
   if (effect.origin) {
@@ -294,14 +325,24 @@ async function promptDuration(effect) {
 
 Hooks.on("combatTurnChange", (combat, prior, current) => {
   if (!isResponsibleGM()) return;
-  tickQueue(() => onTurnChange(combat, prior, current));
+  if (!isTurnAdvance(prior, current)) return; // voltar o turno não devolve duração
+  tickQueue(async () => {
+    await onTurnChange(combat, prior, current);
+    onSustainTurn(combat, current);
+  });
 });
 
+/** Só conta quando o combate realmente avança para outro combatente ou rodada. */
+function isTurnAdvance(prior, current) {
+  if (!prior || !current) return false;
+  if (current.round > prior.round) return true;
+  if (current.round < prior.round) return false;
+  if (prior.combatantId && prior.combatantId === current.combatantId) return false; // só reordenou
+  return current.turn > prior.turn;
+}
+
 async function onTurnChange(combat, prior, current) {
-  if (!prior || !current) return;
   const roundAdvanced = current.round > prior.round;
-  const forward = roundAdvanced || (current.round === prior.round && current.turn > prior.turn);
-  if (!forward) return; // voltar o turno não devolve duração
 
   const timing = game.settings.get(MODULE_ID, "timing");
 
@@ -461,16 +502,235 @@ Hooks.on("renderActiveEffectConfig", (app) => {
     button.className = "header-control icon fa-solid fa-hourglass-half t20ce-header";
     button.addEventListener("click", (event) => {
       event.preventDefault();
-      promptQueue(() => configureEffect(effect));
+      if (isSustainEffect(effect)) configureSustainCost(effect);
+      else promptQueue(() => configureEffect(effect));
     });
     const close = header.querySelector('[data-action="close"]');
     header.insertBefore(button, close ?? null);
   }
 
   const data = getDuration(effect);
-  const label = data
+  const label = isSustainEffect(effect)
+    ? game.i18n.format("T20CE.Header.SustainCost", { cost: sustainCost(effect) })
+    : data
     ? game.i18n.format("T20CE.Header.Tracked", { remaining: data.remaining, unit: unitLabel(data.unit, data.remaining) })
     : game.i18n.localize("T20CE.Header.Configure");
   button.dataset.tooltip = escapeHTML(label);
   button.setAttribute("aria-label", label);
+});
+
+/* -------------------------------------------- */
+/*  Magias sustentadas                          */
+/* -------------------------------------------- */
+
+/**
+ * O sistema Tormenta20 cria a condição "Sustentando" no conjurador quando uma magia
+ * sustentada é lançada, e remove os efeitos da magia (com origem nela) quando ela é removida.
+ * Aqui, no início de cada turno do conjurador, ele precisa confirmar se continua sustentando:
+ * - confirma: o custo em PM é cobrado;
+ * - recusa: a condição "Sustentando" é removida e o sistema encerra os efeitos da magia.
+ */
+
+function isSustainEffect(effect) {
+  return Boolean(effect?.statuses?.has("sustentando"));
+}
+
+function sustainCost(effect) {
+  const own = Number(effect.getFlag(MODULE_ID, SUSTAIN_COST_FLAG));
+  if (Number.isFinite(own) && own >= 0) return own;
+  const fallback = Number(game.settings.get(MODULE_ID, "sustainCost"));
+  return Number.isFinite(fallback) && fallback >= 0 ? fallback : 1;
+}
+
+/** Nome da magia: "Sustentando (Bola de Fogo)" -> "Bola de Fogo". */
+function sustainedName(effect) {
+  return effect.name.match(/\(([^)]*)\)\s*$/)?.[1] ?? effect.name;
+}
+
+/** PM disponíveis (normais + temporários), ou null se o ator não usa PM. */
+function availablePM(actor) {
+  const pm = actor.system?.attributes?.pm;
+  if (!pm || !Number.isFinite(Number(pm.value))) return null;
+  return Number(pm.value) + (parseInt(pm.temp) || 0);
+}
+
+// O mestre ativo detecta o início do turno do conjurador e decide quem responde.
+function onSustainTurn(combat, current) {
+  if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  if (!current || current.round < 1) return;
+  const combatant = combatantFromState(combat, current);
+  const actor = combatant?.actor;
+  if (!actor?.effects.some(isSustainEffect)) return;
+  requestSustain(actor);
+}
+
+/** Quem responde: o jogador do personagem, outro dono ativo ou o mestre. */
+function sustainResponder(actor) {
+  const owners = game.users.filter((u) => u.active && !u.isGM && actor.testUserPermission(u, "OWNER"));
+  const baseId = actor.token?.actorLink === false ? null : actor.id;
+  return owners.find((u) => baseId && u.character?.id === baseId) ?? owners[0] ?? game.users.activeGM ?? game.user;
+}
+
+function requestSustain(actor) {
+  if (!actor) return;
+  const user = sustainResponder(actor);
+  if (user.isSelf) return runSustainPrompt(actor);
+  game.socket.emit(SOCKET, { action: "sustain", userId: user.id, actorUuid: actor.uuid });
+}
+
+async function onSocketMessage(message) {
+  if (message?.action !== "sustain" || message.userId !== game.user.id) return;
+  const actor = await fromUuid(message.actorUuid);
+  if (actor) runSustainPrompt(actor);
+}
+
+const pendingSustain = new Set();
+
+async function runSustainPrompt(actor) {
+  if (pendingSustain.has(actor.uuid)) return; // já há uma janela aberta para este conjurador
+  pendingSustain.add(actor.uuid);
+  try {
+    let keep;
+    let effects;
+    let cost;
+    while (true) {
+      effects = actor.effects.filter(isSustainEffect);
+      if (!effects.length) return;
+      const chosen = await promptSustain(actor, effects);
+      effects = actor.effects.filter(isSustainEffect); // pode ter mudado com a janela aberta
+      keep = effects.filter((e) => chosen.has(e.id));
+      cost = keep.reduce((sum, e) => sum + sustainCost(e), 0);
+      const pm = availablePM(actor);
+      if (pm === null || cost <= pm) break;
+      ui.notifications.warn(game.i18n.format("T20CE.Sustain.NotEnoughPM", { cost, pm }));
+    }
+
+    const ended = effects.filter((e) => !keep.includes(e));
+    if (ended.length) {
+      const ids = ended.map((e) => e.id).filter((id) => actor.effects.has(id));
+      await actor.deleteEmbeddedDocuments("ActiveEffect", ids, { [MODULE_ID]: { sustainEnd: true } });
+    }
+    if (cost > 0 && availablePM(actor) !== null) await actor.spendMana(cost, 0, false);
+    await sustainChatMessage(actor, keep, ended, cost);
+  } finally {
+    pendingSustain.delete(actor.uuid);
+  }
+}
+
+/** @returns {Promise<Set<string>>} ids das condições "Sustentando" mantidas (vazio = recusou). */
+async function promptSustain(actor, effects) {
+  const name = actor.token?.name ?? actor.name;
+  const pm = availablePM(actor);
+  const rows = effects
+    .map(
+      (e) => `
+      <li>
+        <label>
+          <input type="checkbox" name="keep" value="${e.id}" checked>
+          <img src="${escapeHTML(e.img)}" alt="">
+          <span class="t20ce-sustain-name">${escapeHTML(sustainedName(e))}</span>
+          <span class="t20ce-sustain-cost">${sustainCost(e)} PM</span>
+        </label>
+      </li>`
+    )
+    .join("");
+
+  const content = `
+    <div class="t20ce-sustain">
+      <p>${game.i18n.format("T20CE.Sustain.Question", { name: escapeHTML(name) })}</p>
+      ${pm === null ? "" : `<p class="t20ce-sustain-pm">${game.i18n.format("T20CE.Sustain.Available", { pm })}</p>`}
+      <ul class="t20ce-sustain-list">${rows}</ul>
+      <p class="hint">${game.i18n.localize("T20CE.Sustain.Hint")}</p>
+    </div>`;
+
+  const result = await foundry.applications.api.DialogV2.wait({
+    window: { title: "T20CE.Sustain.Title", icon: "fa-solid fa-hand-sparkles" },
+    position: { width: 400 },
+    modal: true,
+    content,
+    rejectClose: false,
+    buttons: [
+      {
+        action: "sustain",
+        label: "T20CE.Sustain.Confirm",
+        icon: "fa-solid fa-check",
+        default: true,
+        callback: (event, button) =>
+          [...button.form.querySelectorAll('input[name="keep"]:checked')].map((input) => input.value)
+      },
+      {
+        action: "end",
+        label: "T20CE.Sustain.EndAll",
+        icon: "fa-solid fa-xmark",
+        callback: () => []
+      }
+    ]
+  });
+  return new Set(Array.isArray(result) ? result : []); // fechar a janela = recusar
+}
+
+async function sustainChatMessage(actor, kept, ended, cost) {
+  const line = (e, cls, icon) =>
+    `<li class="${cls}"><i class="fa-solid ${icon}"></i> <img src="${escapeHTML(e.img)}" alt=""> ${escapeHTML(sustainedName(e))}</li>`;
+  const content = `
+    <div class="t20ce-chat t20ce-sustain-chat">
+      <h3><i class="fa-solid fa-hand-sparkles"></i> ${game.i18n.localize("T20CE.Sustain.Title")}</h3>
+      <ul>
+        ${kept.map((e) => line(e, "kept", "fa-check")).join("")}
+        ${ended.map((e) => line(e, "ended", "fa-xmark")).join("")}
+      </ul>
+      ${cost > 0 ? `<p>${game.i18n.format("T20CE.Sustain.Spent", { cost })}</p>` : ""}
+    </div>`;
+  await ChatMessage.create({ content, speaker: ChatMessage.getSpeaker({ actor }) });
+}
+
+/** Mestre define um custo de sustentação próprio para uma condição "Sustentando". */
+async function configureSustainCost(effect) {
+  if (!game.user.isGM || !isSustainEffect(effect)) return;
+  const content = `
+    <div class="t20ce-dialog">
+      <div class="form-group">
+        <label>${game.i18n.format("T20CE.Sustain.CostLabel", { name: escapeHTML(sustainedName(effect)) })}</label>
+        <div class="form-fields">
+          <input type="number" name="cost" value="${sustainCost(effect)}" min="0" step="1" autofocus>
+        </div>
+      </div>
+    </div>`;
+  const cost = await foundry.applications.api.DialogV2.wait({
+    window: { title: "T20CE.Sustain.CostTitle", icon: "fa-solid fa-hand-sparkles" },
+    position: { width: 360 },
+    content,
+    rejectClose: false,
+    buttons: [
+      {
+        action: "save",
+        label: "T20CE.Dialog.Apply",
+        icon: "fa-solid fa-check",
+        default: true,
+        callback: (event, button) => Math.floor(Number(button.form.elements.cost.value))
+      }
+    ]
+  });
+  if (!Number.isFinite(cost) || cost < 0) return;
+  await effect.setFlag(MODULE_ID, SUSTAIN_COST_FLAG, cost);
+}
+
+// Substitui a mensagem "Sustentar Efeitos" do sistema para não perguntar duas vezes.
+Hooks.on("preCreateChatMessage", (message) => {
+  if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  if (message.getFlag("tormenta20", "sustain")) return false;
+});
+
+// O sistema só remove os efeitos da magia em atores do diretório; aqui cobrimos tokens não vinculados.
+Hooks.on("deleteActiveEffect", (effect) => {
+  if (!isResponsibleGM() || !isSustainEffect(effect)) return;
+  if (effect.parent?.documentName !== "Actor") return;
+  const uuid = effect.uuid;
+  for (const scene of game.scenes) {
+    for (const token of scene.tokens) {
+      if (token.actorLink || !token.actor) continue;
+      const ids = token.actor.effects.filter((e) => e.origin === uuid).map((e) => e.id);
+      if (ids.length) token.actor.deleteEmbeddedDocuments("ActiveEffect", ids).catch(() => {});
+    }
+  }
 });
