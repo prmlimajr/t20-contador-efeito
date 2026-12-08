@@ -53,5 +53,10 @@
   "T20CE.Sustain.LimitLabel": "Magias sustentadas que {name} pode manter ao mesmo tempo",
   "T20CE.Sustain.LimitHint": "A regra padrão é 1. Aumente apenas se o personagem tiver um poder ou habilidade que permita sustentar mais de uma magia.",
   "T20CE.Settings.ForbiddenDeities.Name": "Divindades que proíbem sustentar",
-  "T20CE.Settings.ForbiddenDeities.Hint": "Nomes separados por vírgula. Devotos dessas divindades (campo Divindade da ficha) não conseguem sustentar magias: elas caem no início do turno seguinte."
+  "T20CE.Settings.ForbiddenDeities.Hint": "Nomes separados por vírgula. Devotos dessas divindades (campo Divindade da ficha) não conseguem sustentar magias: elas caem no início do turno seguinte.",
+  "T20CE.SceneEnd.Title": "Fim da cena: efeitos removidos",
+  "T20CE.Settings.SceneEndCleanup.Name": "Remover efeitos ao fim da cena",
+  "T20CE.Settings.SceneEndCleanup.Hint": "Ao encerrar a cena (ou o combate, se a cena segmentada estiver desligada), remove os efeitos com contagem de turnos/rodadas e as condições aplicadas sem duração (Caído, Abalado...). Vale para os atores do combate ou, sem combate, para os personagens dos jogadores.",
+  "T20CE.Settings.SceneEndKeep.Name": "Condições mantidas ao fim da cena",
+  "T20CE.Settings.SceneEndKeep.Hint": "IDs de condições separados por vírgula que NÃO são removidos ao fim da cena, por durarem além dela (ex.: morto, inconsciente, sangrando, petrificado, doente, envenenado, fatigado, exausto)."
 }

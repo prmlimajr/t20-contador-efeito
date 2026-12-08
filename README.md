@@ -23,6 +23,15 @@ Módulo para Foundry VTT (v13/v14) e o sistema **Tormenta20** que controla a dur
 - Voltar o turno no combate **não** devolve a duração já descontada.
 - Fora de combate a contagem não anda.
 
+## Fim da cena
+
+O "Encerrar Cena" do sistema só remove efeitos que têm evento de expiração de cena ou combate. O módulo completa isso: ao encerrar a cena (ou o combate, se a cena segmentada estiver desligada), remove também:
+
+- os efeitos com contagem de turnos/rodadas deste módulo;
+- as condições aplicadas sem duração (Caído, Abalado, Atordoado...).
+
+Não são removidas: condições da lista de *condições mantidas* (padrão: morto, inconsciente, sangrando, petrificado, doente, envenenado, fatigado, exausto, sobrecarregado, invisível), condições com duração própria, condições vindas de itens ou de outra condição, e magias sustentadas (essas seguem a sustentação). Vale para os atores do combate ou, sem combate, para os personagens dos jogadores, como no sistema. A lista do que saiu vai para o chat.
+
 ## Magias sustentadas
 
 Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador recebe a condição **Sustentando** (ligada aos efeitos da magia nos alvos). O módulo aplica as regras de sustentação:
@@ -46,6 +55,8 @@ Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador re
 - Mostrar durações no Combat Tracker (mestre / todos / ninguém)
 - Confirmar magias sustentadas a cada rodada
 - Divindades que proíbem sustentar
+- Remover efeitos ao fim da cena
+- Condições mantidas ao fim da cena
 
 ## API
 

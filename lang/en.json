@@ -53,5 +53,10 @@
   "T20CE.Sustain.LimitLabel": "Sustained spells {name} can keep at once",
   "T20CE.Sustain.LimitHint": "The default rule is 1. Only raise it if the character has a power or ability that allows sustaining more than one spell.",
   "T20CE.Settings.ForbiddenDeities.Name": "Deities that forbid sustaining",
-  "T20CE.Settings.ForbiddenDeities.Hint": "Comma-separated names. Devotees of these deities (Deity field on the sheet) cannot sustain spells: they end at the start of their next turn."
+  "T20CE.Settings.ForbiddenDeities.Hint": "Comma-separated names. Devotees of these deities (Deity field on the sheet) cannot sustain spells: they end at the start of their next turn.",
+  "T20CE.SceneEnd.Title": "Scene ended: effects removed",
+  "T20CE.Settings.SceneEndCleanup.Name": "Remove effects when the scene ends",
+  "T20CE.Settings.SceneEndCleanup.Hint": "When the scene ends (or the combat, if segmented scenes are off), removes effects with a turn/round counter and conditions applied without a duration (Prone, Shaken...). Applies to the combat's actors or, without a combat, to player characters.",
+  "T20CE.Settings.SceneEndKeep.Name": "Conditions kept when the scene ends",
+  "T20CE.Settings.SceneEndKeep.Hint": "Comma-separated condition IDs that are NOT removed when the scene ends, because they outlast it (e.g. morto, inconsciente, sangrando, petrificado, doente, envenenado, fatigado, exausto)."
 }

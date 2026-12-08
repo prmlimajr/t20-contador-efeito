@@ -93,6 +93,24 @@ Hooks.once("init", () => {
     onChange: () => ui.combat?.render()
   });
 
+  game.settings.register(MODULE_ID, "sceneEndCleanup", {
+    name: "T20CE.Settings.SceneEndCleanup.Name",
+    hint: "T20CE.Settings.SceneEndCleanup.Hint",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: true
+  });
+
+  game.settings.register(MODULE_ID, "sceneEndKeepStatuses", {
+    name: "T20CE.Settings.SceneEndKeep.Name",
+    hint: "T20CE.Settings.SceneEndKeep.Hint",
+    scope: "world",
+    config: true,
+    type: String,
+    default: "morto, inconsciente, sangrando, petrificado, doente, envenenado, fatigado, exausto, sobrecarregado, invisivel"
+  });
+
   game.settings.register(MODULE_ID, "sustainEnabled", {
     name: "T20CE.Settings.SustainEnabled.Name",
     hint: "T20CE.Settings.SustainEnabled.Hint",
@@ -918,4 +936,131 @@ Hooks.on("deleteActiveEffect", (effect) => {
       if (ids.length) token.actor.deleteEmbeddedDocuments("ActiveEffect", ids).catch(() => {});
     }
   }
+});
+
+/* -------------------------------------------- */
+/*  Fim da cena                                 */
+/* -------------------------------------------- */
+
+/**
+ * O "Encerrar Cena" do sistema só remove efeitos com evento de expiração de cena/combate.
+ * Ao fim da cena, este módulo remove também:
+ * - efeitos com contagem de turnos/rodadas deste módulo (não fazem sentido fora do combate);
+ * - condições aplicadas sem duração (Caído, Abalado...), exceto as da lista de condições mantidas.
+ *
+ * Gatilhos: a mensagem "Cena Encerrada" do sistema e o fim do combate (sem cena segmentada,
+ * terminar o combate é terminar a cena).
+ */
+
+/** Atores de combates encerrados com cena segmentada: limpos quando a cena acabar. */
+const pendingSceneActors = new Set();
+
+function isSegmentedScene() {
+  try {
+    return Number(game.settings.get("tormenta20", "segmentedScene")?.max) > 0;
+  } catch {
+    return false;
+  }
+}
+
+function keptStatuses() {
+  return new Set(
+    String(game.settings.get(MODULE_ID, "sceneEndKeepStatuses") ?? "")
+      .split(",")
+      .map((id) => normalize(id))
+      .filter(Boolean)
+  );
+}
+
+/** Efeito que pertence a outra coisa (efeito pai no mesmo ator ou item): não é removido sozinho. */
+function hasOwnerOrigin(effect, actor) {
+  if (!effect.origin) return false;
+  const origin = foundry.utils.fromUuidSync(effect.origin, { strict: false });
+  if (!origin) return false;
+  if (origin.documentName === "Item") return true;
+  return origin.documentName === "ActiveEffect" && origin.parent === actor;
+}
+
+function hasNativeDuration(effect) {
+  const duration = effect.duration ?? {};
+  return Boolean(duration.expiry) || Number(duration.value) > 0;
+}
+
+function sceneEndEffects(actor, keep) {
+  return actor.effects.filter((effect) => {
+    if (getDuration(effect)) return true; // contagem deste módulo
+    if (!effect.statuses?.size) return false; // só condições
+    if (effect.system?.onuse) return false;
+    if (isSustainEffect(effect) || effect.duration?.expiry === "sustainEnd") return false; // sustentação
+    if (hasNativeDuration(effect)) return false; // o sistema cuida das durações próprias
+    if ([...effect.statuses].some((id) => keep.has(normalize(id)))) return false;
+    if (hasOwnerOrigin(effect, actor)) return false; // filhos saem com o pai
+    return true;
+  });
+}
+
+async function cleanupSceneEnd(actors) {
+  if (!game.settings.get(MODULE_ID, "sceneEndCleanup")) return;
+  const keep = keptStatuses();
+  const removed = [];
+  for (const actor of actors) {
+    if (!actor?.effects) continue;
+    const effects = sceneEndEffects(actor, keep).filter((e) => actor.effects.has(e.id));
+    if (!effects.length) continue;
+    const ids = effects.map((e) => e.id);
+    await actor.deleteEmbeddedDocuments("ActiveEffect", ids, { [MODULE_ID]: { sceneEnd: true } }).catch((err) => {
+      console.warn(`${MODULE_ID} |`, err);
+    });
+    removed.push({ actor, effects });
+  }
+  if (removed.length) await sceneEndChatMessage(removed);
+}
+
+async function sceneEndChatMessage(removed) {
+  const mode = game.settings.get(MODULE_ID, "notify");
+  if (mode === "none") return;
+  const items = removed
+    .map(({ actor, effects }) => {
+      const name = escapeHTML(actor.token?.name ?? actor.name);
+      const list = effects.map((e) => escapeHTML(e.name)).join(", ");
+      return `<li><strong>${name}:</strong> ${list}</li>`;
+    })
+    .join("");
+  const content = `
+    <div class="t20ce-chat t20ce-scene-chat">
+      <h3><i class="fa-solid fa-clapperboard"></i> ${game.i18n.localize("T20CE.SceneEnd.Title")}</h3>
+      <ul>${items}</ul>
+    </div>`;
+  const data = { content };
+  if (mode === "gm") data.whisper = ChatMessage.getWhisperRecipients("GM").map((u) => u.id);
+  await ChatMessage.create(data);
+}
+
+function combatActors(combat) {
+  return combat ? combat.combatants.map((c) => c.actor).filter(Boolean) : [];
+}
+
+// Fim do combate.
+Hooks.on("deleteCombat", (combat) => {
+  if (!isResponsibleGM()) return;
+  const actors = combatActors(combat);
+  if (isSegmentedScene()) {
+    // Com cena segmentada, o combate acaba mas a cena continua: espera o "Encerrar Cena".
+    for (const actor of actors) pendingSceneActors.add(actor);
+    return;
+  }
+  tickQueue(() => cleanupSceneEnd(new Set(actors)));
+});
+
+// Mensagem "Cena Encerrada" do sistema (botão Encerrar Cena, com ou sem combate).
+Hooks.on("createChatMessage", (message) => {
+  if (!isResponsibleGM()) return;
+  if (!String(message.content ?? "").includes('class="scene-ended"')) return;
+  // Mesmos atores que o sistema verifica: os do combate ou, sem combate, os personagens.
+  const actors = new Set(pendingSceneActors);
+  pendingSceneActors.clear();
+  const current = combatActors(game.combat);
+  if (current.length) current.forEach((a) => actors.add(a));
+  else game.actors.filter((a) => a.type === "character").forEach((a) => actors.add(a));
+  tickQueue(() => cleanupSceneEnd(actors));
 });
