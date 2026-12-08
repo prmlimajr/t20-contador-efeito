@@ -1,0 +1,83 @@
+/* Janela de duração */
+.t20ce-dialog .t20ce-dialog-effect {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.t20ce-dialog .t20ce-dialog-effect img {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 4px;
+  flex: 0 0 36px;
+}
+.t20ce-dialog .t20ce-dialog-effect div {
+  display: flex;
+  flex-direction: column;
+}
+.t20ce-dialog .t20ce-dialog-effect span {
+  opacity: 0.75;
+  font-size: 0.9em;
+}
+.t20ce-dialog .form-fields input[type="number"] {
+  flex: 0 0 5rem;
+  text-align: center;
+}
+.t20ce-dialog .hint {
+  font-size: 0.85em;
+  opacity: 0.75;
+  margin: 0.5rem 0 0;
+}
+
+/* Combat Tracker */
+.t20ce-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 2px;
+}
+.t20ce-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 1px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 16px;
+}
+.t20ce-chip img {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+}
+.t20ce-chip.t20ce-clickable {
+  cursor: pointer;
+}
+.t20ce-chip.t20ce-clickable:hover {
+  background: rgba(180, 30, 30, 0.75);
+}
+
+/* Chat */
+.t20ce-chat h3 {
+  font-size: 1rem;
+  margin: 0 0 0.25rem;
+}
+.t20ce-chat ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.t20ce-chat li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.t20ce-chat li img {
+  width: 20px;
+  height: 20px;
+  border: none;
+}
