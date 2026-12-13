@@ -195,23 +195,97 @@ const promptQueue = createQueue();
 const tickQueue = createQueue();
 
 /* -------------------------------------------- */
-/*  Pergunta ao criar um efeito                 */
+/*  Pergunta antes de aplicar um efeito         */
 /* -------------------------------------------- */
 
-Hooks.on("createActiveEffect", (effect, options) => {
-  if (!isResponsibleGM()) return;
-  if (!shouldPrompt(effect, options)) return;
+/**
+ * O efeito só é aplicado depois que o mestre define a duração.
+ * A criação original é cancelada; o mestre ativo abre a janela e cria o efeito já com a duração.
+ * Fechar a janela (ou "Cancelar") não aplica o efeito.
+ */
 
-  // Captura o momento do combate agora, antes de a janela ficar aberta.
-  const actor = effect.parent;
+/** Opções de criação repassadas para a criação definitiva. */
+const FORWARDED_OPTIONS = ["keepId", "toChat", "animate", "render", "renderSheet"];
+
+/** Momento do combate em que o efeito foi aplicado (quem estava agindo). */
+function combatOrigin(actor) {
   const combat = combatForActor(actor);
-  const origin = {
+  const started = Boolean(combat && combat.round > 0);
+  return {
     combatId: combat?.id ?? null,
     round: combat?.round ?? null,
-    combatantId: combat?.combatant?.id ?? null
+    combatantId: started ? combat.combatant?.id ?? null : null
   };
-  promptQueue(() => configureEffect(effect, { origin }));
+}
+
+Hooks.on("preCreateActiveEffect", (effect, data, options, userId) => {
+  if (userId !== game.user.id) return;
+  if (!shouldPrompt(effect, options)) return;
+  if (!game.users.activeGM) return; // sem mestre conectado para perguntar: aplica direto
+
+  const actor = effect.parent;
+  const source = effect.toObject();
+  delete source._stats;
+  if (!options.keepId) delete source._id;
+
+  const forwarded = {};
+  for (const key of FORWARDED_OPTIONS) {
+    const value = options[key];
+    if (value !== undefined && typeof value !== "object" && typeof value !== "function") forwarded[key] = value;
+  }
+
+  const request = { actorUuid: actor.uuid, data: source, options: forwarded, origin: combatOrigin(actor) };
+  if (isResponsibleGM()) requestApply(request);
+  else {
+    game.socket.emit(SOCKET, { action: "applyEffect", ...request });
+    ui.notifications.info(game.i18n.format("T20CE.Dialog.WaitingGM", { name: source.name ?? "" }));
+  }
+  return false;
 });
+
+/** Pedidos com janela aberta ou na fila (evita perguntar duas vezes pelo mesmo efeito). */
+const pendingApply = new Set();
+
+function applyKey({ actorUuid, data }) {
+  const statuses = [...(data.statuses ?? [])].sort().join(",");
+  return `${actorUuid}|${data._id ?? ""}|${statuses || data.name}`;
+}
+
+function requestApply(request) {
+  const key = applyKey(request);
+  if (pendingApply.has(key)) return;
+  pendingApply.add(key);
+  promptQueue(async () => {
+    try {
+      await applyWithDuration(request);
+    } finally {
+      pendingApply.delete(key);
+    }
+  });
+}
+
+async function applyWithDuration({ actorUuid, data, options = {}, origin }) {
+  const actor = await fromUuid(actorUuid);
+  if (actor?.documentName !== "Actor") return;
+  if (data._id && actor.effects.has(data._id)) return; // já aplicado (ex.: condição duplicada)
+
+  const preview = new CONFIG.ActiveEffect.documentClass(foundry.utils.deepClone(data), { parent: actor });
+  const result = await promptDuration(preview, { isNew: true });
+  if (!result) return; // cancelado: o efeito não é aplicado
+  if (data._id && actor.effects.has(data._id)) return;
+
+  if (result.amount > 0) {
+    /** @type {TrackedDuration} */
+    const duration = { remaining: result.amount, total: result.amount, unit: result.unit, ...origin };
+    foundry.utils.setProperty(data, `flags.${MODULE_ID}.${FLAG}`, duration);
+  }
+
+  await actor.createEmbeddedDocuments("ActiveEffect", [data], {
+    ...options,
+    keepId: Boolean(data._id),
+    [MODULE_ID]: { skip: true }
+  });
+}
 
 function shouldPrompt(effect, options) {
   if (!game.settings.get(MODULE_ID, "enabled")) return false;
@@ -246,20 +320,19 @@ async function configureEffect(effect, { origin } = {}) {
   if (!actor?.effects?.has(effect.id)) return; // removido enquanto aguardava na fila
 
   const result = await promptDuration(effect);
-  if (!actor.effects.has(effect.id)) return;
+  if (!result || !actor.effects.has(effect.id)) return; // janela fechada: nada muda
 
-  if (!result || result.amount <= 0) {
+  if (result.amount <= 0) {
     if (effect.getFlag(MODULE_ID, FLAG) !== undefined) await effect.unsetFlag(MODULE_ID, FLAG);
     return;
   }
 
+  // Ao alterar, mantém o momento original da aplicação; senão, usa o momento atual.
   if (!origin) {
-    const combat = combatForActor(actor);
-    origin = {
-      combatId: combat?.id ?? null,
-      round: combat?.round ?? null,
-      combatantId: combat?.combatant?.id ?? null
-    };
+    const current = getDuration(effect);
+    origin = current
+      ? { combatId: current.combatId ?? null, round: current.round ?? null, combatantId: current.combatantId ?? null }
+      : combatOrigin(actor);
   }
 
   /** @type {TrackedDuration} */
@@ -285,8 +358,12 @@ function initialValues(effect) {
   return { amount: 1, unit: game.settings.get(MODULE_ID, "defaultUnit") };
 }
 
-/** @returns {Promise<{amount:number, unit:"turn"|"round"}|null>} */
-async function promptDuration(effect) {
+/**
+ * @param {ActiveEffect} effect
+ * @param {{isNew?: boolean}} [options]  isNew: o efeito ainda não foi aplicado (mostra "Cancelar").
+ * @returns {Promise<{amount:number, unit:"turn"|"round"}|null>}  null = janela fechada/cancelada.
+ */
+async function promptDuration(effect, { isNew = false } = {}) {
   const { amount, unit } = initialValues(effect);
   const actorName = effect.parent?.token?.name ?? effect.parent?.name ?? "";
   const option = (value) =>
@@ -309,33 +386,40 @@ async function promptDuration(effect) {
         </div>
       </div>
       <p class="hint">${game.i18n.localize(`T20CE.Dialog.Hint.${game.settings.get(MODULE_ID, "timing")}`)}</p>
+      ${isNew ? `<p class="hint">${game.i18n.localize("T20CE.Dialog.HintNew")}</p>` : ""}
     </div>`;
 
-  return foundry.applications.api.DialogV2.wait({
+  const buttons = [
+    {
+      action: "apply",
+      label: "T20CE.Dialog.Apply",
+      icon: "fa-solid fa-check",
+      default: true,
+      callback: (event, button) => {
+        const form = button.form.elements;
+        const value = Math.floor(Number(form.amount.value));
+        return { amount: Number.isFinite(value) ? value : 0, unit: form.unit.value === "round" ? "round" : "turn" };
+      }
+    },
+    {
+      action: "none",
+      label: "T20CE.Dialog.NoDuration",
+      icon: "fa-solid fa-infinity",
+      callback: () => ({ amount: 0, unit })
+    }
+  ];
+  if (isNew) {
+    buttons.push({ action: "cancel", label: "T20CE.Dialog.Cancel", icon: "fa-solid fa-xmark", callback: () => null });
+  }
+
+  const result = await foundry.applications.api.DialogV2.wait({
     window: { title: "T20CE.Dialog.Title", icon: "fa-solid fa-hourglass-half" },
-    position: { width: 380 },
+    position: { width: isNew ? 460 : 380 },
     content,
     rejectClose: false,
-    buttons: [
-      {
-        action: "apply",
-        label: "T20CE.Dialog.Apply",
-        icon: "fa-solid fa-check",
-        default: true,
-        callback: (event, button) => {
-          const form = button.form.elements;
-          const value = Math.floor(Number(form.amount.value));
-          return { amount: Number.isFinite(value) ? value : 0, unit: form.unit.value === "round" ? "round" : "turn" };
-        }
-      },
-      {
-        action: "none",
-        label: "T20CE.Dialog.NoDuration",
-        icon: "fa-solid fa-infinity",
-        callback: () => null
-      }
-    ]
+    buttons
   });
+  return result ?? null;
 }
 
 /* -------------------------------------------- */
@@ -361,30 +445,53 @@ function isTurnAdvance(prior, current) {
 }
 
 async function onTurnChange(combat, prior, current) {
-  const roundAdvanced = current.round > prior.round;
-
   const timing = game.settings.get(MODULE_ID, "timing");
 
   // Turnos: conta para o ator cujo turno terminou (ou começou).
   const state = timing === "end" ? prior : current;
   const combatant = state.round > 0 ? combatantFromState(combat, state) : null;
   if (combatant?.actor) {
-    await tickActor(combatant.actor, "turn", {
-      combat,
-      round: state.round,
-      combatantId: combatant.id,
-      skipCurrentTurn: timing === "end"
+    await tickActor(combatant.actor, "turn", (data) => {
+      // Aplicado durante o próprio turno do ator: o turno em que foi aplicado não conta.
+      const appliedThisTurn =
+        timing === "end" &&
+        data.combatId === combat.id &&
+        data.round === state.round &&
+        data.combatantId === combatant.id;
+      return appliedThisTurn ? 0 : 1;
     });
   }
 
-  // Rodadas: conta uma vez para cada ator no combate quando a rodada avança.
-  if (roundAdvanced && prior.round > 0) {
-    const actors = new Set(combat.combatants.map((c) => c.actor).filter(Boolean));
-    for (const actor of actors) await tickActor(actor, "round", { combat });
-  }
+  // Rodadas: uma rodada vai até o início do turno de quem estava agindo quando o efeito foi aplicado.
+  const actors = new Set(combat.combatants.map((c) => c.actor).filter(Boolean));
+  for (const actor of actors) await tickActor(actor, "round", (data) => roundTicks(combat, data, prior, current));
 }
 
-async function tickActor(actor, unit, { combat, round, combatantId, skipCurrentTurn = false }) {
+/**
+ * Quantas rodadas se completaram para um efeito ao avançar de `prior` para `current`.
+ * A rodada se completa quando o combate entra de novo na posição de iniciativa de quem estava
+ * agindo na aplicação (combatentes pulados, como derrotados, também contam ao serem passados).
+ * Sem esse combatente (aplicado fora do combate ou ele saiu do combate), conta na virada da rodada.
+ */
+function roundTicks(combat, data, prior, current) {
+  const slot = data.combatId === combat.id && data.combatantId
+    ? combat.turns.findIndex((c) => c.id === data.combatantId)
+    : -1;
+
+  if (slot < 0) return prior.round > 0 ? Math.max(current.round - prior.round, 0) : 0;
+
+  const appliedRound = Number(data.round) || 0;
+  let ticks = 0;
+  for (let round = prior.round; round <= current.round; round++) {
+    const after = round === prior.round ? prior.turn ?? -1 : -1;
+    const upTo = round === current.round ? current.turn ?? -1 : Infinity;
+    if (round > appliedRound && slot > after && slot <= upTo) ticks++;
+  }
+  return ticks;
+}
+
+/** @param {(data: TrackedDuration) => number} ticksFor  Quanto descontar de cada efeito. */
+async function tickActor(actor, unit, ticksFor) {
   const updates = [];
   const expired = [];
 
@@ -392,15 +499,10 @@ async function tickActor(actor, unit, { combat, round, combatantId, skipCurrentT
     const data = getDuration(effect);
     if (!data || data.unit !== unit) continue;
 
-    // Aplicado durante o próprio turno do ator: o turno em que foi aplicado não conta.
-    if (
-      skipCurrentTurn &&
-      data.combatId === combat.id &&
-      data.round === round &&
-      data.combatantId === combatantId
-    ) continue;
+    const ticks = ticksFor(data);
+    if (!(ticks > 0)) continue;
 
-    const remaining = data.remaining - 1;
+    const remaining = data.remaining - ticks;
     if (remaining <= 0) expired.push(effect);
     else updates.push({ _id: effect.id, [`flags.${MODULE_ID}.${FLAG}.remaining`]: remaining });
   }
@@ -725,6 +827,10 @@ async function requestSustain(actor) {
 }
 
 async function onSocketMessage(message) {
+  if (message?.action === "applyEffect") {
+    if (isResponsibleGM() && message.actorUuid && message.data) requestApply(message);
+    return;
+  }
   if (message?.action !== "sustain" || message.userId !== game.user.id) return;
   const actor = await fromUuid(message.actorUuid);
   if (actor) runSustainPrompt(actor);
@@ -879,12 +985,26 @@ function limitTooltip(actor) {
   return game.i18n.format("T20CE.Header.SustainLimit", { limit: sustainLimit(actor) });
 }
 
+/** O botão só aparece em fichas que conjuram: com magias, sustentando algo ou com limite alterado. */
+function showsSustainButton(actor) {
+  if (!game.user.isGM || !game.settings.get(MODULE_ID, "sustainEnabled")) return false;
+  if (actor?.documentName !== "Actor") return false;
+  return (
+    actor.items.some((item) => item.type === "magia") ||
+    actor.effects.some(isSustainEffect) ||
+    actor.getFlag(MODULE_ID, SUSTAIN_LIMIT_FLAG) !== undefined
+  );
+}
+
 Hooks.on("renderActorSheetV2", (app) => {
-  if (!game.user.isGM || !game.settings.get(MODULE_ID, "sustainEnabled")) return;
   const actor = app.document;
   const header = app.window?.header;
   if (!actor || !header) return;
   let button = header.querySelector(".t20ce-limit");
+  if (!showsSustainButton(actor)) {
+    button?.remove();
+    return;
+  }
   if (!button) {
     button = document.createElement("button");
     button.type = "button";
@@ -902,11 +1022,15 @@ Hooks.on("renderActorSheetV2", (app) => {
 
 // Fichas antigas (Application V1).
 Hooks.on("renderActorSheet", (app, html) => {
-  if (!game.user.isGM || !game.settings.get(MODULE_ID, "sustainEnabled")) return;
   const element = (html instanceof HTMLElement ? html : html?.[0])?.closest(".app");
   const header = element?.querySelector(".window-header");
-  if (!header || header.querySelector(".t20ce-limit")) return;
   const actor = app.actor ?? app.document;
+  if (!header) return;
+  if (!showsSustainButton(actor)) {
+    header.querySelector(".t20ce-limit")?.remove();
+    return;
+  }
+  if (header.querySelector(".t20ce-limit")) return;
   const link = document.createElement("a");
   link.className = "header-button t20ce-limit";
   link.innerHTML = '<i class="fa-solid fa-hand-sparkles"></i>';

@@ -1,21 +1,21 @@
 # T20 - Contador de Efeitos
 
-Módulo para Foundry VTT (v13/v14) e o sistema **Tormenta20** que controla a duração de efeitos em atores.
+Módulo para Foundry VTT (**v14 ou superior**) e o sistema **Tormenta20** que controla a duração de efeitos em atores.
 
 ## Como funciona
 
-1. Quando um efeito é adicionado a um ator (condição, efeito de magia, efeito criado na ficha etc.), o mestre recebe uma janela perguntando a duração.
-2. O mestre informa **quantos turnos ou rodadas** o efeito dura (ou escolhe "Sem duração").
+1. Quando um efeito vai ser adicionado a um ator (condição, efeito de magia, efeito criado na ficha etc.), o mestre recebe uma janela perguntando a duração. **O efeito só é aplicado depois de confirmar a janela**; "Cancelar" ou fechar a janela não aplica o efeito.
+2. O mestre informa **quantos turnos ou rodadas** o efeito dura (ou escolhe "Sem duração", que aplica o efeito sem contagem).
 3. Durante o combate, a cada turno/rodada a contagem diminui. Quando chega a zero, o efeito é **removido automaticamente** e uma mensagem é enviada no chat.
 
 ### Unidades
 
 - **Turnos do ator**: conta apenas os turnos do ator afetado. Por padrão, desconta no **fim** do turno dele, e o turno em que o efeito foi aplicado não conta (ex.: aplicado no seu turno com 1 turno de duração = dura até o fim do seu próximo turno). Pode ser mudado para o **início** do turno nas configurações.
-- **Rodadas**: desconta a cada nova rodada do combate.
+- **Rodadas**: uma rodada vai até o início do próximo turno de **quem estava agindo quando o efeito foi aplicado** (ex.: o último da iniciativa aplica uma condição de 1 rodada; ela dura até o início do próximo turno dele, e não só até a virada da rodada). Efeitos aplicados fora do combate, ou cujo aplicador saiu do combate, descontam na virada da rodada.
 
 ### Outros detalhes
 
-- Se um jogador adicionar o efeito, a janela aparece para o mestre.
+- Se um jogador adicionar o efeito, a janela aparece para o mestre, e o efeito é aplicado quando ele confirmar. Sem mestre conectado, o efeito é aplicado direto, sem duração.
 - Efeitos "ao usar" do T20 e efeitos filhos de condições (removidos junto com a condição) são ignorados.
 - Se o efeito já tiver duração nativa em turnos/rodadas, o valor vem preenchido.
 - O Combat Tracker mostra os efeitos com duração e quanto falta; o mestre pode clicar para alterar.
@@ -38,7 +38,7 @@ Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador re
 
 - **Custo**: sustentar custa sempre **1 PM por magia**, no início de cada turno do conjurador (primeiro dos PM temporários).
 - **Confirmação**: no início de cada turno do conjurador aparece uma janela com as magias sustentadas. Ela vai para o **jogador dono do personagem** (se estiver conectado); para NPCs ou personagens sem jogador conectado, vai para o mestre. Desmarcar, clicar em "Encerrar todas" ou fechar a janela encerra a magia, e o sistema remove seus efeitos de todos os alvos.
-- **Uma por vez**: só é possível manter uma magia sustentada. Ao lançar outra, a anterior é encerrada automaticamente. Se o personagem tiver um poder que permita sustentar mais, o mestre aumenta o limite pelo botão de mãos com brilho no cabeçalho da ficha do ator (ou da condição *Sustentando*).
+- **Uma por vez**: só é possível manter uma magia sustentada. Ao lançar outra, a anterior é encerrada automaticamente. Se o personagem tiver um poder que permita sustentar mais, o mestre aumenta o limite pelo botão de mãos com brilho no cabeçalho da ficha do ator (ou da condição *Sustentando*). O botão só aparece em fichas com magias (ou que estejam sustentando algo ou já tenham o limite alterado).
 - **Impedido de sustentar**: se no início do turno o conjurador estiver **inconsciente, morto, atordoado, pasmo ou petrificado**, ou **sem PM**, a magia cai sem perguntar.
 - **Devoção**: devotos de divindades que proíbem sustentar (padrão: Megalokk, configurável) recebem um aviso ao lançar, e a magia cai no início do turno seguinte. A divindade é lida do campo *Divindade* da ficha.
 - **Magias com vários efeitos** (ex.: Orientação, com bônus para aliados e penalidade para inimigos) contam como **uma** magia: todos os efeitos do mesmo lançamento ficam ativos, custam 1 PM juntos e são mantidos ou encerrados juntos.
