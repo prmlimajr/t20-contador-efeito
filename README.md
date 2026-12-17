@@ -4,20 +4,32 @@ Módulo para Foundry VTT (**v14 ou superior**) e o sistema **Tormenta20** que co
 
 ## Como funciona
 
-1. Quando um efeito vai ser adicionado a um ator (condição, efeito de magia, efeito criado na ficha etc.), o mestre recebe uma janela perguntando a duração. **O efeito só é aplicado depois de confirmar a janela**; "Cancelar" ou fechar a janela não aplica o efeito.
-2. O mestre informa **quantos turnos ou rodadas** o efeito dura (ou escolhe "Sem duração", que aplica o efeito sem contagem).
-3. Durante o combate, a cada turno/rodada a contagem diminui. Quando chega a zero, o efeito é **removido automaticamente** e uma mensagem é enviada no chat.
+1. Quando uma **condição** (Abalado, Confuso, Alquebrado...) vai ser adicionada a um ator, o mestre recebe uma janela perguntando a duração. **A condição só é aplicada depois de confirmar a janela**; "Cancelar" ou fechar a janela não a aplica.
+   - Não perguntam: efeitos de magias e poderes com duração própria (ex.: Bênção, que dura a cena; efeitos em rodadas), que expiram pelo sistema; magias **sustentadas** (ex.: Velocidade), que duram enquanto o conjurador sustentar (veja abaixo); condições que já vêm com duração em turnos/rodadas; e efeitos que não são condições (criados na ficha, de itens etc.).
+2. O mestre informa **quantos turnos** o efeito dura (ou escolhe "Sem duração", que aplica o efeito sem contagem).
+3. Durante o combate, a cada turno completado a contagem diminui. Quando chega a zero, o efeito é **removido automaticamente** e uma mensagem é enviada no chat.
 
-### Unidades
+### O que é um turno
 
-- **Turnos do ator**: conta apenas os turnos do ator afetado. Por padrão, desconta no **fim** do turno dele, e o turno em que o efeito foi aplicado não conta (ex.: aplicado no seu turno com 1 turno de duração = dura até o fim do seu próximo turno). Pode ser mudado para o **início** do turno nas configurações.
-- **Rodadas**: uma rodada vai até o início do próximo turno de **quem estava agindo quando o efeito foi aplicado** (ex.: o último da iniciativa aplica uma condição de 1 rodada; ela dura até o início do próximo turno dele, e não só até a virada da rodada). Efeitos aplicados fora do combate, ou cujo aplicador saiu do combate, descontam na virada da rodada.
+Um turno se completa quando **todos os atores da cena agiram**: a contagem diminui quando a iniciativa volta a **quem estava agindo quando o efeito foi aplicado**.
+
+Exemplo, com a iniciativa A, B, C, D:
+
+| Momento | B |
+|---|---|
+| Turno de A (rodada 1): A conjura uma magia e deixa B abalado por 2 turnos | abalado (2) |
+| Turnos de B, C e D | abalado (2) |
+| Turno de A (rodada 2) | abalado (1) |
+| Turnos de B, C e D | abalado (1) |
+| Turno de A (rodada 3) | deixa de estar abalado |
+| Turno de B | não está mais abalado |
+
+Efeitos aplicados fora do combate, ou cujo aplicador saiu do combate, descontam na virada da rodada. Efeitos gravados por versões anteriores em "rodadas" contam da mesma forma.
 
 ### Outros detalhes
 
-- Se um jogador adicionar o efeito, a janela aparece para o mestre, e o efeito é aplicado quando ele confirmar. Sem mestre conectado, o efeito é aplicado direto, sem duração.
+- Se um jogador adicionar a condição, a janela aparece para o mestre, e a condição é aplicada quando ele confirmar. Sem mestre conectado, o efeito é aplicado direto, sem duração.
 - Efeitos "ao usar" do T20 e efeitos filhos de condições (removidos junto com a condição) são ignorados.
-- Se o efeito já tiver duração nativa em turnos/rodadas, o valor vem preenchido.
 - O Combat Tracker mostra os efeitos com duração e quanto falta; o mestre pode clicar para alterar.
 - A ficha do efeito ganha um botão de ampulheta no cabeçalho para definir/alterar a duração.
 - Voltar o turno no combate **não** devolve a duração já descontada.
@@ -27,7 +39,7 @@ Módulo para Foundry VTT (**v14 ou superior**) e o sistema **Tormenta20** que co
 
 O "Encerrar Cena" do sistema só remove efeitos que têm evento de expiração de cena ou combate. O módulo completa isso: ao encerrar a cena (ou o combate, se a cena segmentada estiver desligada), remove também:
 
-- os efeitos com contagem de turnos/rodadas deste módulo;
+- os efeitos com contagem de turnos deste módulo;
 - as condições aplicadas sem duração (Caído, Abalado, Atordoado...).
 
 Não são removidas: condições da lista de *condições mantidas* (padrão: morto, inconsciente, sangrando, petrificado, doente, envenenado, fatigado, exausto, sobrecarregado, invisível), condições com duração própria, condições vindas de itens ou de outra condição, e magias sustentadas (essas seguem a sustentação). Vale para os atores do combate ou, sem combate, para os personagens dos jogadores, como no sistema. A lista do que saiu vai para o chat.
@@ -47,10 +59,8 @@ Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador re
 
 ## Configurações
 
-- Perguntar a duração ao adicionar efeitos
+- Perguntar a duração ao adicionar condições
 - Perguntar apenas em combate
-- Unidade padrão (turnos / rodadas)
-- Quando contar um turno (fim / início do turno do ator)
 - Mensagem quando um efeito acaba (mestre / todos / ninguém)
 - Mostrar durações no Combat Tracker (mestre / todos / ninguém)
 - Confirmar magias sustentadas a cada rodada

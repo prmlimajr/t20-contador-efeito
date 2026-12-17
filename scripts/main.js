@@ -9,7 +9,7 @@ const SOCKET = `module.${MODULE_ID}`;
  * @typedef {object} TrackedDuration
  * @property {number} remaining          Quantidade restante.
  * @property {number} total              Quantidade escolhida pelo mestre.
- * @property {"turn"|"round"} unit       Turnos do ator afetado ou rodadas do combate.
+ * @property {"turn"|"round"} unit       Sempre "turn" (efeitos antigos podem ter "round": contam igual).
  * @property {string|null} combatId      Combate ativo quando o efeito foi aplicado.
  * @property {number|null} round         Rodada em que o efeito foi aplicado.
  * @property {string|null} combatantId   Combatente da vez quando o efeito foi aplicado.
@@ -36,32 +36,6 @@ Hooks.once("init", () => {
     config: true,
     type: Boolean,
     default: false
-  });
-
-  game.settings.register(MODULE_ID, "defaultUnit", {
-    name: "T20CE.Settings.DefaultUnit.Name",
-    hint: "T20CE.Settings.DefaultUnit.Hint",
-    scope: "world",
-    config: true,
-    type: String,
-    choices: {
-      turn: "T20CE.Unit.turn.Name",
-      round: "T20CE.Unit.round.Name"
-    },
-    default: "turn"
-  });
-
-  game.settings.register(MODULE_ID, "timing", {
-    name: "T20CE.Settings.Timing.Name",
-    hint: "T20CE.Settings.Timing.Hint",
-    scope: "world",
-    config: true,
-    type: String,
-    choices: {
-      end: "T20CE.Settings.Timing.End",
-      start: "T20CE.Settings.Timing.Start"
-    },
-    default: "end"
   });
 
   game.settings.register(MODULE_ID, "notify", {
@@ -165,9 +139,9 @@ function escapeHTML(value) {
   return div.innerHTML;
 }
 
-function unitLabel(unit, count) {
-  const key = count === 1 ? "One" : "Many";
-  return game.i18n.localize(`T20CE.Unit.${unit}.${key}`);
+/** Rótulo da duração. Só existe "turno" (efeitos antigos em "rodadas" contam e aparecem como turnos). */
+function unitLabel(count) {
+  return game.i18n.localize(`T20CE.Unit.turn.${count === 1 ? "One" : "Many"}`);
 }
 
 /** Combate em que o ator está (prioriza o combate em exibição). */
@@ -306,8 +280,27 @@ function shouldPrompt(effect, options) {
     if (origin?.documentName === "ActiveEffect" && origin.parent === actor) return false;
   }
 
+  // Só condições (Abalado, Confuso, Alquebrado...) sem duração própria. Os demais efeitos (magias de
+  // cena como Bênção, efeitos com duração em rodadas, poderes, itens) expiram pelo sistema.
+  if (!isUntimedCondition(effect)) return false;
+
   if (game.settings.get(MODULE_ID, "onlyInCombat") && !actor.inCombat) return false;
   return true;
+}
+
+/**
+ * Condição do sistema (Abalado, Confuso...) sem duração em turnos/rodadas: o mestre informa quantos
+ * turnos dura. As condições do T20 já vêm com "fim da cena" (sceneEnd), que é o padrão delas e não
+ * uma duração; só uma duração numérica ou a sustentação de uma magia dispensam a pergunta.
+ */
+function isUntimedCondition(effect) {
+  // CONFIG.statusEffects do T20 é um objeto indexado pelo id (no core do Foundry, uma lista)
+  const config = CONFIG.statusEffects ?? {};
+  const ids = new Set(Array.isArray(config) ? config.map((s) => s.id) : Object.keys(config));
+  const isCondition = [...(effect.statuses ?? [])].some((id) => ids.has(id) && id !== "sustentando");
+  if (!isCondition) return false;
+  const { expiry, value } = effect.duration ?? {};
+  return expiry !== "sustainEnd" && !(Number(value) > 0);
 }
 
 /**
@@ -345,29 +338,26 @@ async function configureEffect(effect, { origin } = {}) {
   await effect.setFlag(MODULE_ID, FLAG, data);
 }
 
-/** Valor inicial: duração já gravada, duração nativa em turnos/rodadas ou 1. */
+/** Valor inicial: duração já gravada, duração nativa em turnos/rodadas (vira turnos) ou 1. */
 function initialValues(effect) {
   const current = getDuration(effect);
-  if (current) return { amount: current.remaining, unit: current.unit };
+  if (current) return { amount: current.remaining };
 
   const native = effect.duration ?? {};
-  const nativeUnit = { turns: "turn", rounds: "round" }[native.units];
-  const nativeValue = Number(native.value ?? native.turns ?? native.rounds);
-  if (nativeUnit && nativeValue > 0) return { amount: nativeValue, unit: nativeUnit };
+  const nativeValue = ["turns", "rounds"].includes(native.units) ? Number(native.value ?? native.turns ?? native.rounds) : NaN;
+  if (nativeValue > 0) return { amount: nativeValue };
 
-  return { amount: 1, unit: game.settings.get(MODULE_ID, "defaultUnit") };
+  return { amount: 1 };
 }
 
 /**
  * @param {ActiveEffect} effect
  * @param {{isNew?: boolean}} [options]  isNew: o efeito ainda não foi aplicado (mostra "Cancelar").
- * @returns {Promise<{amount:number, unit:"turn"|"round"}|null>}  null = janela fechada/cancelada.
+ * @returns {Promise<{amount:number, unit:"turn"}|null>}  null = janela fechada/cancelada.
  */
 async function promptDuration(effect, { isNew = false } = {}) {
-  const { amount, unit } = initialValues(effect);
+  const { amount } = initialValues(effect);
   const actorName = effect.parent?.token?.name ?? effect.parent?.name ?? "";
-  const option = (value) =>
-    `<option value="${value}" ${value === unit ? "selected" : ""}>${game.i18n.localize(`T20CE.Unit.${value}.Name`)}</option>`;
 
   const content = `
     <div class="t20ce-dialog">
@@ -382,10 +372,10 @@ async function promptDuration(effect, { isNew = false } = {}) {
         <label>${game.i18n.localize("T20CE.Dialog.Duration")}</label>
         <div class="form-fields">
           <input type="number" name="amount" value="${amount}" min="0" step="1" autofocus>
-          <select name="unit">${option("turn")}${option("round")}</select>
+          <span class="t20ce-unit">${game.i18n.localize("T20CE.Unit.turn.Many")}</span>
         </div>
       </div>
-      <p class="hint">${game.i18n.localize(`T20CE.Dialog.Hint.${game.settings.get(MODULE_ID, "timing")}`)}</p>
+      <p class="hint">${game.i18n.localize("T20CE.Dialog.Hint")}</p>
       ${isNew ? `<p class="hint">${game.i18n.localize("T20CE.Dialog.HintNew")}</p>` : ""}
     </div>`;
 
@@ -398,14 +388,14 @@ async function promptDuration(effect, { isNew = false } = {}) {
       callback: (event, button) => {
         const form = button.form.elements;
         const value = Math.floor(Number(form.amount.value));
-        return { amount: Number.isFinite(value) ? value : 0, unit: form.unit.value === "round" ? "round" : "turn" };
+        return { amount: Number.isFinite(value) ? value : 0, unit: "turn" };
       }
     },
     {
       action: "none",
       label: "T20CE.Dialog.NoDuration",
       icon: "fa-solid fa-infinity",
-      callback: () => ({ amount: 0, unit })
+      callback: () => ({ amount: 0, unit: "turn" })
     }
   ];
   if (isNew) {
@@ -444,36 +434,23 @@ function isTurnAdvance(prior, current) {
   return current.turn > prior.turn;
 }
 
+/**
+ * Um turno se completa quando todos os atores da cena agiram: a contagem anda quando a iniciativa
+ * volta à posição de quem estava agindo quando o efeito foi aplicado. Ex.: A deixa B abalado por
+ * 2 turnos; no próximo turno de A restam 1; no seguinte, o efeito acaba (antes de B agir de novo).
+ */
 async function onTurnChange(combat, prior, current) {
-  const timing = game.settings.get(MODULE_ID, "timing");
-
-  // Turnos: conta para o ator cujo turno terminou (ou começou).
-  const state = timing === "end" ? prior : current;
-  const combatant = state.round > 0 ? combatantFromState(combat, state) : null;
-  if (combatant?.actor) {
-    await tickActor(combatant.actor, "turn", (data) => {
-      // Aplicado durante o próprio turno do ator: o turno em que foi aplicado não conta.
-      const appliedThisTurn =
-        timing === "end" &&
-        data.combatId === combat.id &&
-        data.round === state.round &&
-        data.combatantId === combatant.id;
-      return appliedThisTurn ? 0 : 1;
-    });
-  }
-
-  // Rodadas: uma rodada vai até o início do turno de quem estava agindo quando o efeito foi aplicado.
   const actors = new Set(combat.combatants.map((c) => c.actor).filter(Boolean));
-  for (const actor of actors) await tickActor(actor, "round", (data) => roundTicks(combat, data, prior, current));
+  for (const actor of actors) await tickActor(actor, (data) => turnTicks(combat, data, prior, current));
 }
 
 /**
- * Quantas rodadas se completaram para um efeito ao avançar de `prior` para `current`.
- * A rodada se completa quando o combate entra de novo na posição de iniciativa de quem estava
+ * Quantos turnos se completaram para um efeito ao avançar de `prior` para `current`.
+ * O turno se completa quando o combate entra de novo na posição de iniciativa de quem estava
  * agindo na aplicação (combatentes pulados, como derrotados, também contam ao serem passados).
  * Sem esse combatente (aplicado fora do combate ou ele saiu do combate), conta na virada da rodada.
  */
-function roundTicks(combat, data, prior, current) {
+function turnTicks(combat, data, prior, current) {
   const slot = data.combatId === combat.id && data.combatantId
     ? combat.turns.findIndex((c) => c.id === data.combatantId)
     : -1;
@@ -491,13 +468,13 @@ function roundTicks(combat, data, prior, current) {
 }
 
 /** @param {(data: TrackedDuration) => number} ticksFor  Quanto descontar de cada efeito. */
-async function tickActor(actor, unit, ticksFor) {
+async function tickActor(actor, ticksFor) {
   const updates = [];
   const expired = [];
 
   for (const effect of actor.effects) {
     const data = getDuration(effect);
-    if (!data || data.unit !== unit) continue;
+    if (!data) continue;
 
     const ticks = ticksFor(data);
     if (!(ticks > 0)) continue;
@@ -581,16 +558,16 @@ Hooks.on("renderCombatTracker", (app, html) => {
 });
 
 function buildChip(effect) {
-  const { remaining, unit } = getDuration(effect);
+  const { remaining } = getDuration(effect);
   const chip = document.createElement("span");
   chip.className = "t20ce-chip";
-  chip.dataset.tooltip = escapeHTML(`${effect.name}: ${remaining} ${unitLabel(unit, remaining)}`);
+  chip.dataset.tooltip = escapeHTML(`${effect.name}: ${remaining} ${unitLabel(remaining)}`);
 
   const img = document.createElement("img");
   img.src = effect.img;
   img.alt = "";
   const count = document.createElement("span");
-  count.textContent = `${remaining}${game.i18n.localize(`T20CE.Unit.${unit}.Abbr`)}`;
+  count.textContent = `${remaining}${game.i18n.localize("T20CE.Unit.turn.Abbr")}`;
   chip.append(img, count);
 
   if (game.user.isGM) {
@@ -634,7 +611,7 @@ Hooks.on("renderActiveEffectConfig", (app) => {
   const label = isSustainEffect(effect)
     ? game.i18n.format("T20CE.Header.SustainLimit", { limit: sustainLimit(effect.parent) })
     : data
-    ? game.i18n.format("T20CE.Header.Tracked", { remaining: data.remaining, unit: unitLabel(data.unit, data.remaining) })
+    ? game.i18n.format("T20CE.Header.Tracked", { remaining: data.remaining, unit: unitLabel(data.remaining) })
     : game.i18n.localize("T20CE.Header.Configure");
   button.dataset.tooltip = escapeHTML(label);
   button.setAttribute("aria-label", label);
@@ -753,7 +730,8 @@ function forbiddingDeity(actor) {
 function sustainBlockReason(actor) {
   const status = SUSTAIN_BLOCKING_STATUSES.find((id) => actor.statuses?.has(id));
   if (status) {
-    const label = CONFIG.statusEffects.find((s) => s.id === status)?.name ?? status;
+    const config = CONFIG.statusEffects ?? {};
+    const label = (Array.isArray(config) ? config.find((s) => s.id === status) : config[status])?.name ?? status;
     return game.i18n.format("T20CE.Sustain.Reason.Status", { status: game.i18n.localize(label) });
   }
   const deity = forbiddingDeity(actor);
