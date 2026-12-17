@@ -252,6 +252,12 @@ async function applyWithDuration({ actorUuid, data, options = {}, origin }) {
     /** @type {TrackedDuration} */
     const duration = { remaining: result.amount, total: result.amount, unit: result.unit, ...origin };
     foundry.utils.setProperty(data, `flags.${MODULE_ID}.${FLAG}`, duration);
+    // A contagem do módulo passa a valer: a duração própria em rodadas sai, para o sistema não
+    // remover a condição antes (ou depois) do que o mestre informou. Fica a duração padrão das
+    // condições do T20 (fim da cena).
+    if (hasTimedDuration(data.duration)) {
+      data.duration = { ...data.duration, value: null, units: "seconds", expiry: "sceneEnd" };
+    }
   }
 
   await actor.createEmbeddedDocuments("ActiveEffect", [data], {
@@ -280,27 +286,40 @@ function shouldPrompt(effect, options) {
     if (origin?.documentName === "ActiveEffect" && origin.parent === actor) return false;
   }
 
-  // Só condições (Abalado, Confuso, Alquebrado...) sem duração própria. Os demais efeitos (magias de
-  // cena como Bênção, efeitos com duração em rodadas, poderes, itens) expiram pelo sistema.
-  if (!isUntimedCondition(effect)) return false;
+  // Toda condição (Abalado, Confuso, Alquebrado...), mesmo a que já vem com duração (ex.: aplicada
+  // pelo card de uma magia). Os demais efeitos (efeitos de magias como Bênção, poderes, itens)
+  // expiram pelo sistema.
+  if (!isCondition(effect)) return false;
 
   if (game.settings.get(MODULE_ID, "onlyInCombat") && !actor.inCombat) return false;
   return true;
 }
 
 /**
- * Condição do sistema (Abalado, Confuso...) sem duração em turnos/rodadas: o mestre informa quantos
- * turnos dura. As condições do T20 já vêm com "fim da cena" (sceneEnd), que é o padrão delas e não
- * uma duração; só uma duração numérica ou a sustentação de uma magia dispensam a pergunta.
+ * Condição do sistema (Abalado, Confuso...): o mestre informa quantos turnos dura, mesmo que ela já
+ * venha com duração própria (que vira o valor inicial da janela). Só a condição presa a uma magia
+ * sustentada não pergunta: ela dura enquanto o conjurador sustentar.
  */
-function isUntimedCondition(effect) {
+function isCondition(effect) {
   // CONFIG.statusEffects do T20 é um objeto indexado pelo id (no core do Foundry, uma lista)
   const config = CONFIG.statusEffects ?? {};
   const ids = new Set(Array.isArray(config) ? config.map((s) => s.id) : Object.keys(config));
-  const isCondition = [...(effect.statuses ?? [])].some((id) => ids.has(id) && id !== "sustentando");
-  if (!isCondition) return false;
-  const { expiry, value } = effect.duration ?? {};
-  return expiry !== "sustainEnd" && !(Number(value) > 0);
+  const condition = [...(effect.statuses ?? [])].some((id) => ids.has(id) && id !== "sustentando");
+  return condition && storedDuration(effect).expiry !== "sustainEnd";
+}
+
+/** Duração própria em turnos/rodadas (ex.: condição aplicada pelo card de uma magia). */
+function hasTimedDuration(duration) {
+  return ["turns", "rounds"].includes(duration?.units) && Number(duration?.value) > 0;
+}
+
+/**
+ * Duração gravada no efeito, não a preparada: o Tormenta20 (1.6.7, Foundry v14) preenche
+ * `duration.value = 1` nos efeitos de "fim da cena" ao preparar os dados, o que faria toda condição
+ * parecer ter uma duração numérica.
+ */
+function storedDuration(effect) {
+  return effect._source?.duration ?? effect.duration ?? {};
 }
 
 /**
@@ -335,7 +354,10 @@ async function configureEffect(effect, { origin } = {}) {
     unit: result.unit,
     ...origin
   };
-  await effect.setFlag(MODULE_ID, FLAG, data);
+  const update = { [`flags.${MODULE_ID}.${FLAG}`]: data };
+  const stored = storedDuration(effect);
+  if (hasTimedDuration(stored)) update.duration = { ...stored, value: null, units: "seconds", expiry: "sceneEnd" };
+  await effect.update(update);
 }
 
 /** Valor inicial: duração já gravada, duração nativa em turnos/rodadas (vira turnos) ou 1. */
@@ -343,7 +365,7 @@ function initialValues(effect) {
   const current = getDuration(effect);
   if (current) return { amount: current.remaining };
 
-  const native = effect.duration ?? {};
+  const native = storedDuration(effect);
   const nativeValue = ["turns", "rounds"].includes(native.units) ? Number(native.value ?? native.turns ?? native.rounds) : NaN;
   if (nativeValue > 0) return { amount: nativeValue };
 
@@ -421,7 +443,7 @@ Hooks.on("combatTurnChange", (combat, prior, current) => {
   if (!isTurnAdvance(prior, current)) return; // voltar o turno não devolve duração
   tickQueue(async () => {
     await onTurnChange(combat, prior, current);
-    onSustainTurn(combat, current);
+    onSustainTurn(combat, prior, current);
   });
 });
 
@@ -773,14 +795,34 @@ async function onSustainCreated(actor, newest) {
   }
 }
 
-// O mestre ativo detecta o início do turno do conjurador.
-function onSustainTurn(combat, current) {
+/**
+ * O mestre ativo detecta o início do turno do conjurador: é quando ele paga para sustentar, e é só
+ * aí que a magia cai se ele não puder mais sustentar (inconsciente, sem PM...), nunca antes.
+ * Turnos pulados pelo combate (ex.: combatente derrotado, com "pular derrotados") também contam
+ * como o momento de pagar: sem isso, a magia de quem nunca volta a agir não cairia.
+ */
+function onSustainTurn(combat, prior, current) {
   if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
   if (!current || current.round < 1) return;
-  const combatant = combatantFromState(combat, current);
-  const actor = combatant?.actor;
-  if (!actor?.effects.some(isSustainEffect)) return;
-  requestSustain(actor);
+  const actors = new Set(skippedCombatants(combat, prior, current).map((c) => c.actor));
+  actors.add(combatantFromState(combat, current)?.actor);
+  for (const actor of actors) {
+    if (actor?.effects.some(isSustainEffect)) requestSustain(actor);
+  }
+}
+
+/** Combatentes cujo turno o combate passou sem parar (entre o turno anterior e o atual). */
+function skippedCombatants(combat, prior, current) {
+  if (!prior || prior.round < 1) return [];
+  const skipped = [];
+  for (let round = prior.round; round <= current.round; round++) {
+    const after = round === prior.round ? prior.turn ?? -1 : -1;
+    const before = round === current.round ? current.turn ?? -1 : Infinity;
+    combat.turns.forEach((combatant, slot) => {
+      if (slot > after && slot < before) skipped.push(combatant);
+    });
+  }
+  return skipped;
 }
 
 /** Quem responde: o jogador do personagem, outro dono ativo ou o mestre. */
