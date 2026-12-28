@@ -443,7 +443,7 @@ Hooks.on("combatTurnChange", (combat, prior, current) => {
   if (!isTurnAdvance(prior, current)) return; // voltar o turno não devolve duração
   tickQueue(async () => {
     await onTurnChange(combat, prior, current);
-    onSustainTurn(combat, prior, current);
+    await onSustainTurn(combat, prior, current);
   });
 });
 
@@ -763,6 +763,51 @@ function sustainBlockReason(actor) {
   return null;
 }
 
+/**
+ * O sistema (1.6.7) só cria a condição "Sustentando" quando quem aplica o efeito da magia é o mestre
+ * ativo. Se o jogador clica no efeito no chat, o alvo recebe o efeito, mas o conjurador fica sem a
+ * condição: ninguém pergunta se ele continua sustentando, e a magia não acaba. O mestre ativo a cria.
+ */
+
+/** Conjurador e id da condição "Sustentando" a que o efeito de uma magia sustentada pertence. */
+function sustainSource(effect) {
+  if (storedDuration(effect).expiry !== "sustainEnd") return null;
+  const match = /^(.+)\.ActiveEffect\.([a-zA-Z0-9]{16})$/.exec(effect.origin ?? "");
+  return match ? { casterUuid: match[1], id: match[2] } : null;
+}
+
+/** Cria a condição "Sustentando" do efeito, se faltar. @returns {Promise<boolean>} se criou. */
+async function ensureSustaining(effect) {
+  const source = sustainSource(effect);
+  if (!source || !effect.parent?.effects.has(effect.id)) return false; // removido enquanto aguardava
+  const caster = foundry.utils.fromUuidSync(source.casterUuid, { strict: false });
+  if (caster?.documentName !== "Actor" || caster.effects.has(source.id)) return false;
+  const status = await CONFIG.ActiveEffect.documentClass.fromStatusEffect("sustentando");
+  const data = status.toObject();
+  data._id = source.id;
+  data.name += ` (${effect.name})`;
+  await caster.createEmbeddedDocuments("ActiveEffect", [data], { keepId: true });
+  return true;
+}
+
+/** Efeitos de magias sustentadas pelo ator, em qualquer alvo, do mais antigo ao mais novo. */
+function effectsSustainedBy(caster) {
+  const targets = new Set(game.actors);
+  for (const scene of game.scenes) {
+    for (const token of scene.tokens) if (!token.actorLink && token.actor) targets.add(token.actor);
+  }
+  return [...targets]
+    .flatMap((actor) => actor.effects.filter((e) => sustainSource(e)?.casterUuid === caster.uuid))
+    .sort((a, b) => (a._stats?.createdTime ?? 0) - (b._stats?.createdTime ?? 0));
+}
+
+Hooks.on("createActiveEffect", (effect) => {
+  if (!isResponsibleGM() || !sustainSource(effect)) return;
+  if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
+  if (effect.parent?.documentName !== "Actor") return;
+  tickQueue(() => ensureSustaining(effect));
+});
+
 // Limite de magias sustentadas: ao lançar uma nova além do limite, a mais antiga é encerrada.
 Hooks.on("createActiveEffect", (effect) => {
   if (!isResponsibleGM() || !isSustainEffect(effect)) return;
@@ -801,13 +846,19 @@ async function onSustainCreated(actor, newest) {
  * Turnos pulados pelo combate (ex.: combatente derrotado, com "pular derrotados") também contam
  * como o momento de pagar: sem isso, a magia de quem nunca volta a agir não cairia.
  */
-function onSustainTurn(combat, prior, current) {
+async function onSustainTurn(combat, prior, current) {
   if (!game.settings.get(MODULE_ID, "sustainEnabled")) return;
   if (!current || current.round < 1) return;
   const actors = new Set(skippedCombatants(combat, prior, current).map((c) => c.actor));
   actors.add(combatantFromState(combat, current)?.actor);
   for (const actor of actors) {
-    if (actor?.effects.some(isSustainEffect)) requestSustain(actor);
+    if (!actor) continue;
+    // Efeitos que ficaram sem a condição (ex.: aplicados sem mestre conectado).
+    for (const effect of effectsSustainedBy(actor)) await ensureSustaining(effect);
+    // Pela fila: o limite de magias é aplicado antes da pergunta. Não espera a resposta da janela.
+    tickQueue(() => {
+      requestSustain(actor);
+    });
   }
 }
 

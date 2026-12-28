@@ -47,7 +47,7 @@ Não são removidas: condições da lista de *condições mantidas* (padrão: mo
 
 ## Magias sustentadas
 
-Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador recebe a condição **Sustentando** (ligada aos efeitos da magia nos alvos). O módulo aplica as regras de sustentação:
+Quando uma magia sustentada é lançada pelo sistema Tormenta20, o conjurador recebe a condição **Sustentando** (ligada aos efeitos da magia nos alvos). Isso vale também quando é o jogador quem aplica o efeito pelo chat: nesse caso o sistema não cria a condição, e o módulo a cria. O módulo aplica as regras de sustentação:
 
 - **Custo**: sustentar custa sempre **1 PM por magia**, no início de cada turno do conjurador (primeiro dos PM temporários).
 - **Confirmação**: no início de cada turno do conjurador aparece uma janela com as magias sustentadas. Ela vai para o **jogador dono do personagem** (se estiver conectado); para NPCs ou personagens sem jogador conectado, vai para o mestre. Desmarcar, clicar em "Encerrar todas" ou fechar a janela encerra a magia, e o sistema remove seus efeitos de todos os alvos.
